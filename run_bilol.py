@@ -383,9 +383,10 @@ Kerakli javob fayl formati: {fmt}
 Foydalanuvchining kompyuteridagi fayllar, veb-saytlar va Supabase bazasidan olingan qo'shimcha ma'lumotlar:
 {context_data[:12000]}
 
-Vazifangiz:
-1. Kelgan xabar va fayldagi (Word/Excel/PDF) muammoni to'liq tahlil qiling va ANIQ YECHIMINI ishlab chiqing.
-2. Tayyor javob va yechimni O'zbek tilida {fmt.upper()} hujjati ko'rinishida tuzing.
+MUHIM QOIDA:
+1. Rahbar yoki do'st yuborgan Word/Excel/PDF fayl — bu **NAMUNA (shablon)**! Uning tuzilishi, sarlavhalari va jadval ustunlarini aynan saqlab qoling.
+2. Namunadagi bo'sh kataklar, jadvallar va ma'lumotlarni to'ldirish uchun yuqoridagi veb-saytdan (`https://killer000004.github.io/TAF-TYUTOR-IQTISODIYOT/` va boshqa sayt/Supabase bazasidan) olingan REAL ma'lumotlardan foydalaning.
+3. Tayyor to'ldirilgan hujjatni O'zbek tilida {fmt.upper()} formatida tuzing.
 Javobni faqat quyidagi JSON shaklida bering:
 {{
   "title": "Hujjat sarlavhasi (Yechim)",
@@ -570,7 +571,7 @@ async def on_owner_chat(event):
     recent_history = "\n".join(f"{m['role']}: {m['content']}" for m in chat_history[-8:])
 
     extra_ctx = ""
-    if any(w in user_msg.lower() for w in ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo"]):
+    if any(w in user_msg.lower() for w in ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo", "http", "tyutor", "taf", "iqtisodiyot", "baza", "malumot", "ma'lumot", "qancha", "nechta", "soni", "statistika", "royxat", "ro'yxat", "oquvchi", "o'quvchi", "veb"]):
         extra_ctx = await collect_all_context(user_msg)
 
     action_prompt = f"""
@@ -591,7 +592,7 @@ Siz Bilol ismli shaxsiy o'zbek tilidagi AI agentisiz. Foydalanuvchining xabarini
 Qoidalar:
 1. Agar foydalanuvchi biror kishiga/ID ga/rahbarga/do'stga xabar, ma'lumot yoki oxirgi faylni YUBORISHNI so'rasa ("yubor", "jo'nat", "yoz", "tashla", "xabar ber"), "action": "send_message" qiling va "target_ids" ga mos Telegram ID larni kiriting (agar "oxirgi odamga" yoki faqat "yubor" desa, oxirgi topshiriq yuborgan ID: {last_task_context.get('sender_id')} ni oling; agar "barcha rahbarlarga" desa, {sorted(BOSS_IDS)} ni oling; agar "do'stlarga" desa, {sorted(FRIEND_IDS)} ni oling).
 2. Agar foydalanuvchi Word/Excel/PDF tayyorlab berishni so'rasa, "action": "create_file" va mos "file_format" ("docx" / "xlsx" / "pdf") ni tanlang.
-3. Aks holda "action": "chat" qiling.
+3. Aks holda "action": "chat" qiling. Agar foydalanuvchi sayt/baza statistikasi (talabalar soni, guruhlar va h.k.) haqida so'rasa, FAQAT quyidagi `Qo'shimcha ma'lumotlar` dagi `JAMI` soni va real yozuvlarga tayanib aniq javob bering, taxmin qilmang.
 
 Ro'yxatdagi ID va ismlar:
 {contacts_summary_text()}
