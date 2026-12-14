@@ -70,11 +70,7 @@ DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
 ai_client = genai.Client(api_key=GEMINI_API_KEY)
-user_client = (
-    TelegramClient(StringSession(TG_STRING_SESSION), API_ID, API_HASH)
-    if TG_STRING_SESSION
-    else TelegramClient(SESSION_NAME, API_ID, API_HASH)
-)
+user_client = TelegramClient(StringSession(TG_STRING_SESSION), API_ID, API_HASH) if TG_STRING_SESSION else TelegramClient(SESSION_NAME, API_ID, API_HASH)
 bot_client = TelegramClient("bot_session", API_ID, API_HASH)
 
 chat_history: List[Dict[str, str]] = []
@@ -267,7 +263,7 @@ def contacts_summary_text() -> str:
         lines.append(f"- RAHBAR ID={uid}: {known_contacts.get(uid, str(uid))}")
     for uid in sorted(FRIEND_IDS):
         lines.append(f"- DO'ST ID={uid}: {known_contacts.get(uid, str(uid))}")
-    return "\n".join(lines) if lines else "Kontaktlar ro'yxati bo'sh"
+    return "\n".join(lines) if lines else "Kontaktlar ro'yxati bo'sh" 
 
 
 def ai_json(prompt: str) -> Dict[str, Any]:
@@ -511,4 +507,258 @@ async def on_owner_chat(event):
     if not user_msg:
         return
 
-    if user_msg.lower() ==
+    if user_msg.lower() == "/start":
+        await event.reply(
+            "Assalomu alaykum, do'stim! Men Bilol — shaxsiy AI agentingizman.\n\n"
+            "• Rahbar va do'stlardan kelgan Word/Excel/PDF fayllarni o'qib, yechimini Word/Excel qilib beraman.\n"
+            "• Biror ID yoki odamga xabar/fayl yuborish uchun shunchaki ayting (masalan: *Rahbarga yubor* yoki *7432307145 ga salom deb yoz*).\n"
+            "• `/bugun` — bugun kimlar yozgani.\n"
+            "• `/topshiriqlar` — oxirgi topshiriqlar.\n"
+            "• `/kimlar` — ro'yxatdagi barcha ID lar va ismlar.\n"
+            "• `/ovoz` — har doim ovoz bilan javob berish rejimini yoqish/o'chirish."
+        )
+        return
+
+    if user_msg.lower() == "/ovoz":
+        always_voice = not always_voice
+        holat = "YOQILDI (endi har doim ovoz bilan ham javob beraman)" if always_voice else "O'CHIRILDI (faqat ovozli xabarlarga ovoz bilan javob beraman)"
+        await event.reply(f"🎙️ Ovozli javob rejimi: **{holat}**")
+        return
+
+    if user_msg.lower() == "/kimlar":
+        await refresh_known_contacts()
+        await event.reply(f"👥 **Ro'yxatdagi ID lar:**\n{contacts_summary_text()}")
+        return
+
+    if user_msg == "/bugun" or any(
+        k in user_msg.lower() for k in ["bugun kimlar", "kimlar yozdi", "kimlar chiqqan", "bugungi xabar"]
+    ):
+        rows = get_today_messages()
+        if not rows:
+            await event.reply("Bugun shaxsiy Telegram akkauntingizga hali hech kim yozmagan.")
+            return
+        formatted = "\n".join(
+            f"- [{r['msg_time']}] {r['sender_name']} (@{r['sender_username'] or 'yoq'}){' [RAHBAR]' if r['is_boss'] else ''}: {r['text']} {('[Fayl: ' + r['attachment_name'] + ']') if r['attachment_name'] else ''}"
+            for r in rows
+        )
+        summary = ai_text(
+            f"Quyida bugun foydalanuvchining shaxsiy Telegramiga kelgan barcha xabarlar ro'yxati bor.\n"
+            f"Har bir odam bo'yicha kim yozgani va nima haqida yozganini o'zbek tilida chiroyli, qisqa va aniq xulosa qilib bering:\n\n{formatted[:15000]}"
+        )
+        await event.reply(summary)
+        return
+
+    if user_msg == "/topshiriqlar":
+        tasks = get_recent_tasks()
+        if not tasks:
+            await event.reply("Hozircha rahbarlardan aniqlangan topshiriqlar yo'q.")
+            return
+        txt = "\n\n".join(
+            f"• [{t['created_at']}] **{t['sender_name']}** ({t['requested_format'].upper()}): {t['summary']}"
+            for t in tasks
+        )
+        await event.reply(txt)
+        return
+
+    await refresh_known_contacts()
+    today_rows = get_today_messages()
+    today_brief = "\n".join(
+        f"[{r['msg_time']}] {r['sender_name']} (ID:{r.get('sender_id')}): {r['text'][:200]}"
+        for r in today_rows[-20:]
+    )
+    chat_history.append({"role": "user", "content": user_msg})
+    recent_history = "\n".join(f"{m['role']}: {m['content']}" for m in chat_history[-8:])
+
+    extra_ctx = ""
+    if any(w in user_msg.lower() for w in ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo"]):
+        extra_ctx = await collect_all_context(user_msg)
+
+    action_prompt = f"""
+Siz Bilol ismli shaxsiy o'zbek tilidagi AI agentisiz. Foydalanuvchining xabarini tahlil qilib, quyidagi JSON formatida javob bering:
+{{
+  "action": "send_message" | "create_file" | "chat",
+  "target_ids": [123456],
+  "message_to_send": "Kimgadir yuboriladigan tayyor xabar matni",
+  "attach_last_file": true yoki false,
+  "file_format": "docx" | "xlsx" | "pdf" | "none",
+  "doc_title": "Hujjat sarlavhasi (agar create_file bo'lsa)",
+  "doc_summary": "Qisqa xulosa",
+  "doc_sections": [{{"heading": "Bo'lim", "content": "Matn"}}],
+  "doc_table": [["Ustun 1", "Ustun 2"], ["Qiymat 1", "Qiymat 2"]],
+  "reply_to_owner": "Foydalanuvchining o'ziga aytiladigan do'stona, aniq javob"
+}}
+
+Qoidalar:
+1. Agar foydalanuvchi biror kishiga/ID ga/rahbarga/do'stga xabar, ma'lumot yoki oxirgi faylni YUBORISHNI so'rasa ("yubor", "jo'nat", "yoz", "tashla", "xabar ber"), "action": "send_message" qiling va "target_ids" ga mos Telegram ID larni kiriting (agar "oxirgi odamga" yoki faqat "yubor" desa, oxirgi topshiriq yuborgan ID: {last_task_context.get('sender_id')} ni oling; agar "barcha rahbarlarga" desa, {sorted(BOSS_IDS)} ni oling; agar "do'stlarga" desa, {sorted(FRIEND_IDS)} ni oling).
+2. Agar foydalanuvchi Word/Excel/PDF tayyorlab berishni so'rasa, "action": "create_file" va mos "file_format" ("docx" / "xlsx" / "pdf") ni tanlang.
+3. Aks holda "action": "chat" qiling.
+
+Ro'yxatdagi ID va ismlar:
+{contacts_summary_text()}
+
+Oxirgi tayyorlangan yechim fayli: {last_task_context.get('output_file') or 'yoq'} (kimdan: {last_task_context.get('sender_name')} ID={last_task_context.get('sender_id')})
+
+Bugungi Telegram xabarlari:
+{today_brief or 'Hozircha xabar yoq'}
+
+Qo'shimcha ma'lumotlar:
+{extra_ctx[:6000]}
+
+Oxirgi suhbat:
+{recent_history}
+
+Foydalanuvchi xabari: {user_msg}
+"""
+    try:
+        plan = ai_json(action_prompt)
+    except Exception:
+        plan = {"action": "chat", "reply_to_owner": ai_text(action_prompt + "\nFaqat oddiy matnda javob bering.")}
+
+    act = plan.get("action", "chat")
+
+    if act == "send_message":
+        targets = [int(t) for t in (plan.get("target_ids") or []) if str(t).lstrip("-").isdigit()]
+        if not targets and last_task_context.get("sender_id"):
+            targets = [int(last_task_context["sender_id"])]
+        msg_out = (plan.get("message_to_send") or "").strip()
+        attach_path = last_task_context.get("output_file") if plan.get("attach_last_file") else None
+
+        if not targets:
+            await event.reply("⚠️ Kimga yuborishni aniqlay olmadim. Iltimos, odam ismini yoki Telegram ID sini ayting (ro'yxat uchun: `/kimlar`).")
+            return
+
+        sent_to = []
+        errors = []
+        for tid in targets:
+            try:
+                if attach_path and pathlib.Path(attach_path).exists():
+                    await user_client.send_file(tid, attach_path, caption=msg_out or "Yechim tayyorlandi.")
+                elif msg_out:
+                    await user_client.send_message(tid, msg_out)
+                sent_to.append(known_contacts.get(tid, str(tid)))
+            except Exception as exc:
+                errors.append(f"{tid}: {exc}")
+
+        reply_text = ""
+        if sent_to:
+            reply_text += f"✅ Xabar muvaffaqiyatli yuborildi: **{', '.join(sent_to)}**"
+        if errors:
+            reply_text += f"\n⚠️ Xatoliklar: {'; '.join(errors)}"
+        chat_history.append({"role": "assistant", "content": reply_text})
+        await event.reply(reply_text)
+        return
+
+    if act == "create_file":
+        fmt = (plan.get("file_format") or "docx").lower()
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        doc_data = {
+            "title": plan.get("doc_title") or "Bilol AI Hujjati",
+            "summary": plan.get("doc_summary") or "",
+            "sections": plan.get("doc_sections") or [],
+            "table": plan.get("doc_table") or [],
+        }
+        out_file = None
+        if fmt == "xlsx":
+            out_file = generate_xlsx(doc_data, OUTPUTS_DIR / f"bilol_{ts}.xlsx")
+        elif fmt == "pdf":
+            out_file = generate_pdf(doc_data, OUTPUTS_DIR / f"bilol_{ts}.pdf")
+        else:
+            out_file = generate_docx(doc_data, OUTPUTS_DIR / f"bilol_{ts}.docx")
+
+        last_task_context["output_file"] = str(out_file)
+        reply_text = plan.get("reply_to_owner") or f"✅ Tayyor {fmt.upper()} fayl yaratildi!"
+        chat_history.append({"role": "assistant", "content": reply_text})
+        if out_file and out_file.exists():
+            await bot_client.send_file(event.chat_id, str(out_file), caption=reply_text[:950], reply_to=event.id)
+            return
+
+    reply_text = plan.get("reply_to_owner") or "Tayyor!"
+    chat_history.append({"role": "assistant", "content": reply_text})
+    want_voice = is_voice or always_voice or any(k in user_msg.lower() for k in ["ovoz bilan", "ovozda ayt", "gapirib ber"])
+    if want_voice:
+        v_out = OUTPUTS_DIR / f"reply_{event.id}.mp3"
+        v_file = await text_to_voice_file(reply_text, v_out)
+        if v_file:
+            await bot_client.send_file(
+                event.chat_id,
+                str(v_file),
+                voice_note=True,
+                caption=reply_text[:950],
+                reply_to=event.id,
+            )
+            return
+    await event.reply(reply_text)
+
+
+class BilolVoiceHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        resp = json.dumps({"status": "Bilol AI running"}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+
+    def do_POST(self):
+        if self.path != "/ask":
+            self.send_response(404)
+            self.end_headers()
+            return
+
+        if self.headers.get("Authorization", "") != f"Bearer {VOICE_SECRET}":
+            self.send_response(401)
+            self.end_headers()
+            return
+
+        length = int(self.headers.get("Content-Length", "0"))
+        body = json.loads(self.rfile.read(length).decode("utf-8"))
+        user_text = body.get("text", "").strip()
+
+        rows = get_today_messages()
+        today_brief = "\n".join(f"[{r['msg_time']}] {r['sender_name']}: {r['text']}" for r in rows[-20:])
+        prompt = (
+            "Siz Bilol ismli shaxsiy ovozli yordamchisiz. Foydalanuvchiga 'aka' deb hurmat bilan, "
+            "ovozda eshitish uchun qisqa (2-3 gap) o'zbek tilida javob bering.\n\n"
+            f"Bugungi Telegram xabarlari:\n{today_brief or 'Hozircha xabar yoq'}\n\n"
+            f"Buyruq: {user_text}"
+        )
+        reply = ai_text(prompt)
+        resp = json.dumps({"reply": reply}, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(resp)))
+        self.end_headers()
+        self.wfile.write(resp)
+
+    def log_message(self, format, *args):
+        pass
+
+
+def start_voice_server():
+    server = HTTPServer(("0.0.0.0", VOICE_PORT), BilolVoiceHandler)
+    print(f"🎙️ Bilol ovozli API {VOICE_PORT}-portda ishga tushdi...")
+    server.serve_forever()
+
+
+async def main():
+    init_db()
+    threading.Thread(target=start_voice_server, daemon=True).start()
+    await user_client.start()
+    await bot_client.start(bot_token=BOT_TOKEN)
+    me = await bot_client.get_me()
+    print(f"🤖 Bot ulandi: @{me.username} (ID: {me.id})")
+    try:
+        await bot_client.send_message(
+            OWNER_ID,
+            "✅ Bilol AI tizimi (Telegram + Supabase + Ovozli yordamchi) to'liq ishga tushdi!",
+        )
+    except Exception:
+        print("ℹ️ Telegramda botingizga kirib /start bosing — shundan keyin bot sizga yozadi.")
+    await asyncio.gather(
+        user_client.run_until_disconnected(),
+        bot_client.run_until_disconnected(),
+    )
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
