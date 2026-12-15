@@ -80,6 +80,7 @@ last_task_context: Dict[str, Any] = {
     "sender_id": None,
     "sender_name": "",
     "output_file": None,
+    "owner_media_file": None,
     "summary": "",
 }
 
@@ -493,6 +494,19 @@ async def on_owner_chat(event):
     is_voice = bool(getattr(event.message, "voice", None) or getattr(event.message, "audio", None))
     user_msg = (event.raw_text or "").strip()
 
+    if event.media and not is_voice:
+        try:
+            fname = (event.file.name if event.file and event.file.name else None) or f"owner_media_{event.id}.jpg"
+            saved_owner_media = await event.download_media(file=str(DOWNLOADS_DIR / fname))
+            if saved_owner_media:
+                last_task_context["owner_media_file"] = str(saved_owner_media)
+                if not user_msg:
+                    await event.reply(f"📎 Fayl/rasm qabul qilindi (`{pathlib.Path(saved_owner_media).name}`). Kimga yuborishimni yozing (masalan: *Rahbarga yubor*).")
+                    return
+        except Exception as exc:
+            await event.reply(f"⚠️ Faylni saqlashda xatolik: {exc}")
+            return
+
     if is_voice and not user_msg:
         try:
             v_ext = ".ogg" if getattr(event.message, "voice", None) else ".mp3"
@@ -590,8 +604,10 @@ Siz Bilol ismli shaxsiy o'zbek tilidagi AI agentisiz. Foydalanuvchining xabarini
 }}
 
 Qoidalar:
-1. Agar foydalanuvchi biror kishiga/ID ga/rahbarga/do'stga xabar, ma'lumot yoki oxirgi faylni YUBORISHNI so'rasa ("yubor", "jo'nat", "yoz", "tashla", "xabar ber"), "action": "send_message" qiling va "target_ids" ga mos Telegram ID larni kiriting (agar "oxirgi odamga" yoki faqat "yubor" desa, oxirgi topshiriq yuborgan ID: {last_task_context.get('sender_id')} ni oling; agar "barcha rahbarlarga" desa, {sorted(BOSS_IDS)} ni oling; agar "do'stlarga" desa, {sorted(FRIEND_IDS)} ni oling).
-2. Agar foydalanuvchi Word/Excel/PDF tayyorlab berishni so'rasa, "action": "create_file" va mos "file_format" ("docx" / "xlsx" / "pdf") ni tanlang.
+1. Agar foydalanuvchi biror kishiga/ID ga/rahbarga/do'stga xabar, rasm, fayl yoki Word/Excel/PDF tayyorlab YUBORISHNI so'rasa ("yubor", "jo'nat", "yoz", "tashla", "xabar ber"), "action": "send_message" qiling va "target_ids" ga mos Telegram ID larni kiriting (agar "oxirgi odamga" yoki faqat "yubor" desa, oxirgi topshiriq yuborgan ID: {last_task_context.get('sender_id')} ni oling; agar "barcha rahbarlarga" desa, {sorted(BOSS_IDS)} ni oling; agar "do'stlarga" desa, {sorted(FRIEND_IDS)} ni oling).
+   - MUHIM: Agar foydalanuvchi kimgadir **Word / Excel / PDF** shaklida tayyorlab yuborishni so'rasa, "action": "send_message" bilan birga "file_format" ni `"docx"`, `"xlsx"` yoki `"pdf"` qiling va `doc_title`, `doc_summary`, `doc_sections`, `doc_table` maydonlarini to'liq to'ldiring!
+   - Agar foydalanuvchi o'zi tashlagan rasm/faylni yuborishni so'rasa, "attach_last_file": true qiling.
+2. Agar foydalanuvchi faqat o'ziga Word/Excel/PDF tayyorlab berishni so'rasa (hech kimga yuborish so'ralmasa), "action": "create_file" va mos "file_format" ("docx" / "xlsx" / "pdf") ni tanlang.
 3. Aks holda "action": "chat" qiling. Agar foydalanuvchi sayt/baza statistikasi (talabalar soni, guruhlar va h.k.) haqida so'rasa, FAQAT quyidagi `Qo'shimcha ma'lumotlar` dagi `JAMI` soni va real yozuvlarga tayanib aniq javob bering, taxmin qilmang.
 
 Ro'yxatdagi ID va ismlar:
@@ -622,7 +638,27 @@ Foydalanuvchi xabari: {user_msg}
         if not targets and last_task_context.get("sender_id"):
             targets = [int(last_task_context["sender_id"])]
         msg_out = (plan.get("message_to_send") or "").strip()
-        attach_path = last_task_context.get("output_file") if plan.get("attach_last_file") else None
+        fmt = (plan.get("file_format") or "none").lower()
+        attach_path = None
+
+        if fmt in {"docx", "xlsx", "pdf"}:
+            ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            doc_data = {
+                "title": plan.get("doc_title") or "Bilol AI Hujjati",
+                "summary": plan.get("doc_summary") or msg_out or "",
+                "sections": plan.get("doc_sections") or [],
+                "table": plan.get("doc_table") or [],
+            }
+            if fmt == "xlsx":
+                out_f = generate_xlsx(doc_data, OUTPUTS_DIR / f"bilol_{ts}.xlsx")
+            elif fmt == "pdf":
+                out_f = generate_pdf(doc_data, OUTPUTS_DIR / f"bilol_{ts}.pdf")
+            else:
+                out_f = generate_docx(doc_data, OUTPUTS_DIR / f"bilol_{ts}.docx")
+            last_task_context["output_file"] = str(out_f)
+            attach_path = str(out_f)
+        elif plan.get("attach_last_file"):
+            attach_path = last_task_context.get("owner_media_file") or last_task_context.get("output_file")
 
         if not targets:
             await event.reply("⚠️ Kimga yuborishni aniqlay olmadim. Iltimos, odam ismini yoki Telegram ID sini ayting (ro'yxat uchun: `/kimlar`).")
@@ -633,7 +669,7 @@ Foydalanuvchi xabari: {user_msg}
         for tid in targets:
             try:
                 if attach_path and pathlib.Path(attach_path).exists():
-                    await user_client.send_file(tid, attach_path, caption=msg_out or "Yechim tayyorlandi.")
+                    await user_client.send_file(tid, attach_path, caption=msg_out or "Tayyor hujjat yuborildi.")
                 elif msg_out:
                     await user_client.send_message(tid, msg_out)
                 sent_to.append(known_contacts.get(tid, str(tid)))
@@ -642,11 +678,15 @@ Foydalanuvchi xabari: {user_msg}
 
         reply_text = ""
         if sent_to:
-            reply_text += f"✅ Xabar muvaffaqiyatli yuborildi: **{', '.join(sent_to)}**"
+            f_info = f" ({pathlib.Path(attach_path).name})" if attach_path else ""
+            reply_text += f"✅ Muvaffaqiyatli yuborildi{f_info}: **{', '.join(sent_to)}**"
         if errors:
             reply_text += f"\n⚠️ Xatoliklar: {'; '.join(errors)}"
         chat_history.append({"role": "assistant", "content": reply_text})
-        await event.reply(reply_text)
+        if attach_path and pathlib.Path(attach_path).exists() and sent_to:
+            await bot_client.send_file(event.chat_id, attach_path, caption=reply_text[:950], reply_to=event.id)
+        else:
+            await event.reply(reply_text)
         return
 
     if act == "create_file":
