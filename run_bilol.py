@@ -5,6 +5,8 @@ import os
 import pathlib
 import sqlite3
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any, Dict, List
 
@@ -746,7 +748,10 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        web_file = pathlib.Path(__file__).parent / "bilol_web.html"
+        base_dir = pathlib.Path(__file__).parent
+        web_file = base_dir / "bilol_web.html"
+        if not web_file.exists():
+            web_file = base_dir / "index.html"
         if self.path in ("/", "/index.html") and web_file.exists():
             html_bytes = web_file.read_bytes()
             self.send_response(200)
@@ -788,6 +793,9 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(resp)))
                 self.end_headers()
                 self.wfile.write(resp)
+            except urllib.error.HTTPError as he:
+                err_body = he.read().decode("utf-8", errors="ignore")
+                resp = json.dumps({"error": f"ElevenLabs ({he.code}): {err_body or he.reason}"}, ensure_ascii=False).encode("utf-8")
             except Exception as ex:
                 resp = json.dumps({"error": str(ex)}, ensure_ascii=False).encode("utf-8")
                 self.send_response(400)
@@ -843,11 +851,19 @@ ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "sk_de7a313b5dfc2791b12cd6d
 ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
 
 def elevenlabs_clone_voice(audio_bytes: bytes, filename: str, api_key: str) -> str:
+    ext = pathlib.Path(filename or "voice.mp3").suffix.lower()
+    ctype = {
+        ".wav": "audio/wav",
+        ".ogg": "audio/ogg",
+        ".m4a": "audio/mp4",
+        ".mp4": "audio/mp4",
+        ".webm": "audio/webm",
+    }.get(ext, "audio/mpeg")
     boundary = "----BilolBoundary7MA4YWxkTrZu0gW"
     parts = []
     parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nBilol_Custom_Voice\r\n".encode("utf-8"))
     parts.append(
-        f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{filename}\"\r\nContent-Type: audio/mpeg\r\n\r\n".encode("utf-8")
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{filename}\"\r\nContent-Type: {ctype}\r\n\r\n".encode("utf-8")
         + audio_bytes + b"\r\n"
     )
     parts.append(f"--{boundary}--\r\n".encode("utf-8"))
