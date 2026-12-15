@@ -731,23 +731,82 @@ Foydalanuvchi xabari: {user_msg}
     await event.reply(reply_text)
 
 
+MAIN_LOOP = None
+
+
 class BilolVoiceHandler(BaseHTTPRequestHandler):
+    def _send_cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._send_cors()
+        self.end_headers()
+
     def do_GET(self):
+        web_file = pathlib.Path(__file__).parent / "bilol_web.html"
+        if self.path in ("/", "/index.html") and web_file.exists():
+            html_bytes = web_file.read_bytes()
+            self.send_response(200)
+            self._send_cors()
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_bytes)))
+            self.end_headers()
+            self.wfile.write(html_bytes)
+            return
         resp = json.dumps({"status": "Bilol AI running"}).encode("utf-8")
         self.send_response(200)
+        self._send_cors()
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(resp)))
         self.end_headers()
         self.wfile.write(resp)
 
     def do_POST(self):
+        if self.path == "/clone_voice":
+            if self.headers.get("Authorization", "") != f"Bearer {VOICE_SECRET}":
+                self.send_response(401)
+                self._send_cors()
+                self.end_headers()
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                import base64 as _b64
+                audio_bytes = _b64.b64decode(body.get("audio_b64", ""))
+                filename = body.get("filename", "voice.mp3")
+                api_key = (body.get("elevenlabs_key", "") or ELEVENLABS_API_KEY).strip()
+                if not api_key or not audio_bytes:
+                    raise ValueError("ElevenLabs API kaliti yoki audio fayl yetishmayapti.")
+                vid = elevenlabs_clone_voice(audio_bytes, filename, api_key)
+                resp = json.dumps({"voice_id": vid}, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self._send_cors()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+            except Exception as ex:
+                resp = json.dumps({"error": str(ex)}, ensure_ascii=False).encode("utf-8")
+                self.send_response(400)
+                self._send_cors()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+            return
+
         if self.path != "/ask":
             self.send_response(404)
+            self._send_cors()
             self.end_headers()
             return
 
         if self.headers.get("Authorization", "") != f"Bearer {VOICE_SECRET}":
             self.send_response(401)
+            self._send_cors()
             self.end_headers()
             return
 
@@ -764,8 +823,12 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
             f"Buyruq: {user_text}"
         )
         reply = ai_text(prompt)
-        resp = json.dumps({"reply": reply}, ensure_ascii=False).encode("utf-8")
+        voice_id = body.get("voice_id", "")
+        el_key = body.get("elevenlabs_key", "")
+        audio_b64 = synthesize_web_audio_b64(reply, voice_id=voice_id, api_key=el_key)
+        resp = json.dumps({"reply": reply, "audio_b64": audio_b64}, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
+        self._send_cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(resp)))
         self.end_headers()
@@ -774,6 +837,82 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+
+
+ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "sk_de7a313b5dfc2791b12cd6d3fb348c2f79cbecf1e6c5547e").strip()
+ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
+
+def elevenlabs_clone_voice(audio_bytes: bytes, filename: str, api_key: str) -> str:
+    boundary = "----BilolBoundary7MA4YWxkTrZu0gW"
+    parts = []
+    parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nBilol_Custom_Voice\r\n".encode("utf-8"))
+    parts.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{filename}\"\r\nContent-Type: audio/mpeg\r\n\r\n".encode("utf-8")
+        + audio_bytes + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    payload = b"".join(parts)
+    req = urllib.request.Request(
+        "https://api.elevenlabs.io/v1/voices/add",
+        data=payload,
+        headers={
+            "xi-api-key": api_key,
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+        return res.get("voice_id", "")
+
+def elevenlabs_tts_bytes(text: str, voice_id: str, api_key: str) -> bytes:
+    clean = re.sub(r"[*_`#]", "", text or "").strip()[:1200]
+    if not clean or not voice_id or not api_key:
+        return b""
+    payload = json.dumps({
+        "text": clean,
+        "model_id": "eleven_multilingual_v2",
+        "voice_settings": {"stability": 0.5, "similarity_boost": 0.8}
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
+        data=payload,
+        headers={
+            "xi-api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return resp.read()
+
+def synthesize_web_audio_b64(text: str, voice_id: str = "", api_key: str = "") -> str:
+    import base64 as _b64
+    key = (api_key or ELEVENLABS_API_KEY).strip()
+    vid = (voice_id or ELEVENLABS_VOICE_ID).strip()
+    if key and vid:
+        try:
+            mp3 = elevenlabs_tts_bytes(text, vid, key)
+            if mp3:
+                return _b64.b64encode(mp3).decode("ascii")
+        except Exception as e:
+            print("ElevenLabs TTS xato:", e)
+    # Fallback: Edge TTS natural Uzbek voice (uz-UZ-SardorNeural)
+    try:
+        mp3_path = asyncio.run(synthesize_voice_mp3(text))
+        if mp3_path and os.path.exists(mp3_path):
+            with open(mp3_path, "rb") as af:
+                data = af.read()
+            try:
+                os.remove(mp3_path)
+            except Exception:
+                pass
+            if data:
+                return _b64.b64encode(data).decode("ascii")
+    except Exception as e:
+        print("Web EdgeTTS xato:", e)
+    return ""
 
 def start_voice_server():
     server = HTTPServer(("0.0.0.0", VOICE_PORT), BilolVoiceHandler)
