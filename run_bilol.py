@@ -26,6 +26,7 @@ from generators import generate_docx, generate_pdf, generate_xlsx
 from knowledge import (
     extract_text_from_file,
     fetch_supabase_summary,
+    fetch_taf_students_context,
     fetch_websites_data,
     search_local_directories,
 )
@@ -322,11 +323,12 @@ async def text_to_voice_file(text: str, out_path: pathlib.Path) -> pathlib.Path 
 
 async def collect_all_context(query: str) -> str:
     local_ctx = search_local_directories(LOCAL_DATA_DIRS, query)
-    web_ctx, sb_ctx = await asyncio.gather(
+    taf_ctx, web_ctx, sb_ctx = await asyncio.gather(
+        fetch_taf_students_context(query),
         fetch_websites_data(WEBSITE_URLS),
         fetch_supabase_summary(SUPABASE_URL, SUPABASE_ANON_KEY),
     )
-    parts = [p for p in [local_ctx, web_ctx, sb_ctx] if p.strip()]
+    parts = [p for p in [taf_ctx, local_ctx, web_ctx, sb_ctx] if p.strip()]
     return "\n\n".join(parts) if parts else "Lokal papkalar va veb-saytlardan mos ma'lumot topilmadi."
 
 
@@ -384,7 +386,7 @@ Topshiriq / Muammo mazmuni: {analysis.get('task_summary')}
 Kerakli javob fayl formati: {fmt}
 
 Foydalanuvchining kompyuteridagi fayllar, veb-saytlar va Supabase bazasidan olingan qo'shimcha ma'lumotlar:
-{context_data[:12000]}
+{context_data[:20000]}
 
 MUHIM QOIDA:
 1. Rahbar yoki do'st yuborgan Word/Excel/PDF fayl — bu **NAMUNA (shablon)**! Uning tuzilishi, sarlavhalari va jadval ustunlarini aynan saqlab qoling.
