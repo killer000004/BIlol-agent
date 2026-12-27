@@ -27,6 +27,7 @@ from knowledge import (
     extract_text_from_file,
     fetch_supabase_summary,
     fetch_taf_students_context,
+    find_taf_student_photos,
     fetch_websites_data,
     search_local_directories,
 )
@@ -589,7 +590,7 @@ async def on_owner_chat(event):
     recent_history = "\n".join(f"{m['role']}: {m['content']}" for m in chat_history[-8:])
 
     extra_ctx = ""
-    if any(w in user_msg.lower() for w in ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo", "http", "tyutor", "taf", "iqtisodiyot", "baza", "malumot", "ma'lumot", "qancha", "nechta", "soni", "statistika", "royxat", "ro'yxat", "oquvchi", "o'quvchi", "veb"]):
+    if any(w in user_msg.lower() for w in ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo", "http", "tyutor", "taf", "iqtisodiyot", "baza", "malumot", "ma'lumot", "qancha", "nechta", "soni", "statistika", "royxat", "ro'yxat", "oquvchi", "o'quvchi", "veb", "rasm", "rasmi", "rasmini", "rasmlar", "foto", "surat", "3x4", "obyektivka"]):
         extra_ctx = await collect_all_context(user_msg)
 
     action_prompt = f"""
@@ -623,7 +624,7 @@ Bugungi Telegram xabarlari:
 {today_brief or 'Hozircha xabar yoq'}
 
 Qo'shimcha ma'lumotlar:
-{extra_ctx[:6000]}
+{extra_ctx[:14000]}
 
 Oxirgi suhbat:
 {recent_history}
@@ -636,6 +637,26 @@ Foydalanuvchi xabari: {user_msg}
         plan = {"action": "chat", "reply_to_owner": ai_text(action_prompt + "\nFaqat oddiy matnda javob bering.")}
 
     act = plan.get("action", "chat")
+
+    # Agar foydalanuvchi talaba rasmini so'rasa, bazadan haqiqiy rasmni yuklab Telegram'ga yuborish
+    if any(w in user_msg.lower() for w in ["rasm", "foto", "surat", "3x4"]) and act == "chat":
+        try:
+            matches = await find_taf_student_photos(user_msg, max_results=5)
+            if matches:
+                async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as hcli:
+                    for idx_p, (st_name, st_grp, purl) in enumerate(matches, 1):
+                        try:
+                            pr = await hcli.get(purl)
+                            if pr.status_code == 200 and len(pr.content) > 500:
+                                tmp_img = OUTPUT_DIR / f"talaba_rasm_{idx_p}.jpg"
+                                tmp_img.write_bytes(pr.content)
+                                cap = f"🖼 {st_name}" + (f" ({st_grp})" if st_grp else "")
+                                await bot_client.send_file(OWNER_ID, str(tmp_img), caption=cap)
+                        except Exception as pe:
+                            print(f"Talaba rasm yuklashda xato ({st_name}): {pe}")
+                return
+        except Exception as exc:
+            print("find_taf_student_photos xato:", exc)
 
     if act == "send_message":
         targets = [int(t) for t in (plan.get("target_ids") or []) if str(t).lstrip("-").isdigit()]
