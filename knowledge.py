@@ -282,7 +282,7 @@ async def fetch_taf_students_context(query: str = "", max_chars: int = 14000) ->
     keep_idx = []
     for i, h in enumerate(headers):
         hl = h.lower()
-        if hl in {"rasm", "photo", "image"} or hl.startswith("столбец") or not h:
+        if hl.startswith("столбец") or not h:
             continue
         keep_idx.append(i)
 
@@ -396,3 +396,55 @@ async def fetch_taf_students_context(query: str = "", max_chars: int = 14000) ->
         added += 1
 
     return "\n".join(out)
+
+
+def _normalize_photo_url(src: str) -> str:
+    s = (src or "").strip()
+    if not s:
+        return ""
+    if s.startswith("http") and "lh3.googleusercontent.com" in s:
+        return s
+    m = re.search(r"drive\.google\.com/.*[?&]id=([\w-]+)", s) or re.search(r"drive\.google\.com/file/d/([\w-]+)", s)
+    if m:
+        return f"https://lh3.googleusercontent.com/d/{m.group(1)}=w800"
+    return s if s.startswith("http") else ""
+
+
+async def find_taf_student_photos(query: str, max_results: int = 5):
+    """So'rov bo'yicha TAF-TYUTOR bazasidan mos talabalarning (ism, guruh, rasm_url) ro'yxatini qaytaradi."""
+    cache = await _load_taf_sheets_live()
+    headers = cache.get("headers") or []
+    rows = cache.get("students") or []
+    if not rows:
+        return []
+    rasm_col = next((i for i, h in enumerate(headers) if "rasm" in h.lower() or "photo" in h.lower()), None)
+    name_col = next((i for i, h in enumerate(headers) if "ism" in h.lower() or "familiya" in h.lower()), 1)
+    grp_col = next((i for i, h in enumerate(headers) if "guruh" in h.lower() or "yo'nalish" in h.lower()), None)
+    if rasm_col is None:
+        return []
+
+    stop_words = {
+        "rasm", "rasmi", "rasmini", "rasmlari", "rasmlarini", "foto", "fotosi", "surat", "surati",
+        "3x4", "obyektivka", "menga", "ber", "bering", "yubor", "yuboring", "tashla", "tashlang",
+        "talaba", "talabaning", "talabalar", "top", "topib", "kerak", "kor", "ko'rsat", "korsat",
+        "chiqar", "chiqarib", "guruh", "va", "bilan", "uchun", "ham", "shu", "bu", "ning",
+    }
+    q_norm = _norm_tok(query or "")
+    keywords = [t for t in re.split(r"[^a-z0-9-]+", q_norm) if len(t) >= 2 and t not in stop_words]
+    if not keywords:
+        return []
+
+    scored = []
+    for r in rows:
+        raw_photo = r[rasm_col] if rasm_col < len(r) else ""
+        purl = _normalize_photo_url(raw_photo)
+        if not purl:
+            continue
+        hay = _norm_tok(" ".join(r[i] if i < len(r) else "" for i in range(len(r)) if i != rasm_col))
+        score = sum(1 for kw in keywords if kw in hay)
+        if score > 0:
+            name = r[name_col] if name_col < len(r) else "Talaba"
+            grp = r[grp_col] if grp_col is not None and grp_col < len(r) else ""
+            scored.append((score, name, grp, purl))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    return [(n, g, u) for _, n, g, u in scored[:max_results]]
