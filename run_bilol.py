@@ -366,7 +366,7 @@ Javobni faqat JSON formatida qaytaring:
   "requested_format": "docx" | "xlsx" | "pdf" | "text",
   "search_keywords": "kompyuter va saytdan qidirish uchun kalit so'zlar"
 }}
-Qoida: Agar fayl (Word, Excel, PDF) biriktirilgan bo'lsa, "is_task" ALBATTA true bo'lsin va "requested_format" jadval/hisob-kitob uchun "xlsx", matnli hujjat uchun "docx" bo'lsin.
+Qoida: Agar fayl biriktirilgan bo'lsa va faqat ko'rish/solishtirish so'ralgan bo'lsa, "requested_format": "text" qiling (faylni o'zgartirmang). Agar to'ldirish/yangi hujjat so'ralgan bo'lsa, mos "xlsx" yoki "docx" tanlang.
 
 Xabar:
 {combined[:8000]}
@@ -518,9 +518,22 @@ async def on_owner_chat(event):
             fname = (event.file.name if event.file and event.file.name else None) or f"owner_media_{event.id}.jpg"
             saved_owner_media = await event.download_media(file=str(DOWNLOADS_DIR / fname))
             if saved_owner_media:
-                last_task_context["owner_media_file"] = str(saved_owner_media)
+                saved_p = pathlib.Path(saved_owner_media)
+                last_task_context["owner_media_file"] = str(saved_p)
+                extracted = ""
+                if saved_p.suffix.lower() in {".xlsx", ".xls", ".csv", ".docx", ".pdf", ".txt", ".md"}:
+                    try:
+                        extracted = extract_text_from_file(saved_p, max_chars=20000) or ""
+                    except Exception as ex_e:
+                        print(f"Fayl matnini o'qishda xato: {ex_e}")
+                last_task_context["owner_media_text"] = extracted
                 if not user_msg:
-                    await event.reply(f"📎 Fayl/rasm qabul qilindi (`{pathlib.Path(saved_owner_media).name}`). Kimga yuborishimni yozing (masalan: *Rahbarga yubor*).")
+                    info = f" ({len(extracted)} belgi o'qildi)" if extracted else ""
+                    await event.reply(
+                        f"📎 Fayl qabul qilindi (`{saved_p.name}`){info}. Endi nima qilay?\n"
+                        f"• *Ichini bazang bilan solishtir* (faylni o'zgartirmasdan tahlil qiladi)\n"
+                        f"• *Rahbarga yubor* (o'zgartirmasdan asl faylni yuboradi)"
+                    )
                     return
         except Exception as exc:
             await event.reply(f"⚠️ Faylni saqlashda xatolik: {exc}")
@@ -603,9 +616,14 @@ async def on_owner_chat(event):
     chat_history.append({"role": "user", "content": user_msg})
     recent_history = "\n".join(f"{m['role']}: {m['content']}" for m in chat_history[-8:])
 
+    owner_file_path = last_task_context.get("owner_media_file") or ""
+    owner_file_text = last_task_context.get("owner_media_text") or ""
+    owner_file_name = pathlib.Path(owner_file_path).name if owner_file_path else ""
+
     extra_ctx = ""
-    if any(w in user_msg.lower() for w in ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo", "http", "tyutor", "taf", "iqtisodiyot", "baza", "malumot", "ma'lumot", "qancha", "nechta", "soni", "statistika", "royxat", "ro'yxat", "oquvchi", "o'quvchi", "veb", "rasm", "rasmi", "rasmini", "rasmlar", "foto", "surat", "3x4", "obyektivka", "shartnoma", "shartnomasi", "shartnomasini", "kontrakt", "jshshr", "jshr", "pinfl"]):
-        extra_ctx = await collect_all_context(user_msg)
+    need_ctx_kw = ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "exzel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo", "http", "tyutor", "taf", "iqtisodiyot", "baza", "malumot", "ma'lumot", "qancha", "nechta", "soni", "statistika", "royxat", "ro'yxat", "oquvchi", "o'quvchi", "veb", "rasm", "rasmi", "rasmini", "rasmlar", "foto", "surat", "3x4", "obyektivka", "shartnoma", "shartnomasi", "shartnomasini", "kontrakt", "jshshr", "jshr", "pinfl", "solishtir", "taqqosla", "tekshir", "farqi", "tahlil", "namuna"]
+    if owner_file_text or any(w in user_msg.lower() for w in need_ctx_kw):
+        extra_ctx = await collect_all_context(user_msg + (" " + owner_file_name if owner_file_name else ""))
 
     action_prompt = f"""
 Siz Bilol ismli shaxsiy o'zbek tilidagi AI agentisiz. Foydalanuvchining xabarini tahlil qilib, quyidagi JSON formatida javob bering:
@@ -626,8 +644,9 @@ Qoidalar:
 1. Agar foydalanuvchi biror kishiga/ID ga/rahbarga/do'stga xabar, rasm, fayl yoki Word/Excel/PDF tayyorlab YUBORISHNI so'rasa ("yubor", "jo'nat", "yoz", "tashla", "xabar ber"), "action": "send_message" qiling va "target_ids" ga mos Telegram ID larni kiriting (agar "oxirgi odamga" yoki faqat "yubor" desa, oxirgi topshiriq yuborgan ID: {last_task_context.get('sender_id')} ni oling; agar "barcha rahbarlarga" desa, {sorted(BOSS_IDS)} ni oling; agar "do'stlarga" desa, {sorted(FRIEND_IDS)} ni oling).
    - MUHIM: Agar foydalanuvchi kimgadir **Word / Excel / PDF** shaklida tayyorlab yuborishni so'rasa, "action": "send_message" bilan birga "file_format" ni `"docx"`, `"xlsx"` yoki `"pdf"` qiling va `doc_title`, `doc_summary`, `doc_sections`, `doc_table` maydonlarini to'liq to'ldiring!
    - Agar foydalanuvchi o'zi tashlagan rasm/faylni yuborishni so'rasa, "attach_last_file": true qiling.
-2. Agar foydalanuvchi faqat o'ziga Word/Excel/PDF tayyorlab berishni so'rasa (hech kimga yuborish so'ralmasa), "action": "create_file" va mos "file_format" ("docx" / "xlsx" / "pdf") ni tanlang.
-3. Aks holda "action": "chat" qiling. Agar foydalanuvchi sayt/baza statistikasi (talabalar soni, guruhlar va h.k.) haqida so'rasa, FAQAT quyidagi `Qo'shimcha ma'lumotlar` dagi `JAMI` soni va real yozuvlarga tayanib aniq javob bering, taxmin qilmang.
+2. **JUDA MUHIM (FAYLNI O'ZGARTIRMA):** Agar foydalanuvchi yuborgan Excel/Word/PDF faylini **o'qish, ko'rish, tekshirish, tahlil qilish yoki bazadagi ma'lumotlar bilan solishtirish** ni so'rasa ("solishtir", "taqqosla", "tekshir", "ko'r", "o'qi", "farqi", "tahlil"), ALBATTA `"action": "chat"` va `"file_format": "none"` qiling! **Hech qachon yangi fayl yaratmang va asl faylni o'zgartirmang.** Faqat matn/ro'yxat ko'rinishida aniq solishtirish natijasini (mos kelganlar, farqlar, yetishmayotganlar, xatolar) yozing.
+3. Agar foydalanuvchi ochiqdan-ochiq **yangi** Word/Excel/PDF fayl **yaratib/tayyorlab** berishni so'rasa (hech kimga yuborish so'ralmasa va solishtirish so'ralmasa), `"action": "create_file"` va mos `"file_format"` (`"docx"` / `"xlsx"` / `"pdf"`) ni tanlang.
+4. Aks holda `"action": "chat"` qiling. Agar foydalanuvchi sayt/baza statistikasi (talabalar soni, guruhlar va h.k.) haqida so'rasa, FAQAT quyidagi `Qo'shimcha ma'lumotlar` dagi `JAMI` soni va real yozuvlarga tayanib aniq javob bering, taxmin qilmang.
 
 Ro'yxatdagi ID va ismlar:
 {contacts_summary_text()}
@@ -637,7 +656,10 @@ Oxirgi tayyorlangan yechim fayli: {last_task_context.get('output_file') or 'yoq'
 Bugungi Telegram xabarlari:
 {today_brief or 'Hozircha xabar yoq'}
 
-Qo'shimcha ma'lumotlar:
+Foydalanuvchi oxirgi tashlagan fayl ({owner_file_name or 'yoq'} — O'ZGARTIRMASDAN FAQAT O'QISH VA SOLISHTIRISH UCHUN):
+{owner_file_text[:12000] if owner_file_text else "Fayl biriktirilmagan"}
+
+Qo'shimcha ma'lumotlar (TAF-TYUTOR jonli baza va boshqalar):
 {extra_ctx[:14000]}
 
 Oxirgi suhbat:
@@ -651,6 +673,11 @@ Foydalanuvchi xabari: {user_msg}
         plan = {"action": "chat", "reply_to_owner": ai_text(action_prompt + "\nFaqat oddiy matnda javob bering.")}
 
     act = plan.get("action", "chat")
+    ulow = user_msg.lower()
+    is_compare_only = any(w in ulow for w in ["solishtir", "taqqosla", "tekshirib ko'r", "tekshirib kor", "farqini", "ichidagi", "o'qib ber", "oqib ber"])
+    asks_new_file = any(w in ulow for w in ["yangi fayl", "fayl qilib ber", "excelga yoz", "wordga yoz", "pdf qilib ber", "tayyorlab ber", "tuzib ber"])
+    if is_compare_only and not asks_new_file and act == "create_file":
+        act = "chat"
 
 
     # Agar foydalanuvchi shartnoma (2026-2027) so'rasa, UTAS admin tizimidan JSHSHR yoki F.I.SH bo'yicha olib PDF yuborish
