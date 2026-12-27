@@ -639,24 +639,46 @@ Foydalanuvchi xabari: {user_msg}
     act = plan.get("action", "chat")
 
     # Agar foydalanuvchi talaba rasmini so'rasa, bazadan haqiqiy rasmni yuklab Telegram'ga yuborish
-    if any(w in user_msg.lower() for w in ["rasm", "foto", "surat", "3x4"]) and act == "chat":
+    if any(w in user_msg.lower() for w in ["rasm", "foto", "surat", "3x4", "obyektivka"]) and act != "create_file":
+        plan_targets = [int(t) for t in (plan.get("target_ids") or []) if str(t).lstrip("-").isdigit()]
+        send_to_ids = plan_targets if (act == "send_message" and plan_targets) else [OWNER_ID]
         try:
             matches = await find_taf_student_photos(user_msg, max_results=5)
-            if matches:
-                async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as hcli:
-                    for idx_p, (st_name, st_grp, purl) in enumerate(matches, 1):
-                        try:
-                            pr = await hcli.get(purl)
-                            if pr.status_code == 200 and len(pr.content) > 500:
-                                tmp_img = OUTPUT_DIR / f"talaba_rasm_{idx_p}.jpg"
-                                tmp_img.write_bytes(pr.content)
-                                cap = f"🖼 {st_name}" + (f" ({st_grp})" if st_grp else "")
-                                await bot_client.send_file(OWNER_ID, str(tmp_img), caption=cap)
-                        except Exception as pe:
-                            print(f"Talaba rasm yuklashda xato ({st_name}): {pe}")
+            if not matches:
+                await bot_client.send_message(
+                    OWNER_ID,
+                    "❌ Bazadan bu so'rov bo'yicha talaba rasmi topilmadi. Iltimos, familiya/ism yoki guruh kodini (masalan: ECO23-01) aniqroq yozing.",
+                )
                 return
+            OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+            sent_count = 0
+            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as hcli:
+                for idx_p, (st_name, st_grp, purl) in enumerate(matches, 1):
+                    try:
+                        pr = await hcli.get(purl)
+                        if pr.status_code == 200 and len(pr.content) > 500:
+                            tmp_img = OUTPUTS_DIR / f"talaba_rasm_{idx_p}.jpg"
+                            tmp_img.write_bytes(pr.content)
+                            cap = f"🖼 {st_name}" + (f" ({st_grp})" if st_grp else "")
+                            for tid in send_to_ids:
+                                await bot_client.send_file(tid, str(tmp_img), caption=cap)
+                            sent_count += 1
+                        else:
+                            print(f"Rasm yuklab bo'lmadi ({st_name}): HTTP {pr.status_code}, {len(pr.content)} bytes")
+                    except Exception as pe:
+                        print(f"Talaba rasm yuklashda xato ({st_name}): {pe}")
+            if sent_count == 0:
+                await bot_client.send_message(
+                    OWNER_ID,
+                    "⚠️ Talaba bazadan topildi, lekin rasm faylini Google Drive'dan yuklab bo'lmadi.",
+                )
+            elif send_to_ids != [OWNER_ID]:
+                await bot_client.send_message(OWNER_ID, f"✅ {sent_count} ta talaba rasmi {send_to_ids} ga yuborildi.")
+            return
         except Exception as exc:
             print("find_taf_student_photos xato:", exc)
+            await bot_client.send_message(OWNER_ID, f"⚠️ Rasm qidirishda xatolik: {exc}")
+            return
 
     if act == "send_message":
         targets = [int(t) for t in (plan.get("target_ids") or []) if str(t).lstrip("-").isdigit()]
