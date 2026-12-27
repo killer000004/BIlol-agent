@@ -462,3 +462,153 @@ async def find_taf_student_photos(query: str, max_results: int = 5):
             scored.append((score, name, grp, purl))
     scored.sort(key=lambda x: (-x[0], x[1]))
     return [(n, g, u) for _, n, g, u in scored[:max_results]]
+
+
+# ===== UTAS ADMIN SHARTNOMA (2026-2027) INTEGRATSIYASI =====
+UTAS_API_BASE = os.getenv("UTAS_API_BASE", "https://api.admin.utas.uz/admin").rstrip("/")
+UTAS_LOGIN = os.getenv("UTAS_LOGIN", "").strip()
+UTAS_PASSWORD = os.getenv("UTAS_PASSWORD", "").strip()
+_utas_token_cache = {"token": "", "ts": 0.0}
+
+
+async def find_taf_pinfl_by_query(query: str):
+    """TAF-TYUTOR Google Sheet bazasidan F.I.SH yoki JSHSHR bo'yicha (pinfl, full_name, group) topadi."""
+    q = (query or "").strip()
+    m_pin = re.search(r"\b(\d{14})\b", q)
+    if m_pin:
+        return [(m_pin.group(1), "", "")]
+    cache = await _load_taf_sheets_live()
+    headers = cache.get("headers") or []
+    rows = cache.get("students") or []
+    if not rows:
+        return []
+    name_col = next((i for i, h in enumerate(headers) if "ism" in h.lower() or "familiya" in h.lower()), 1)
+    pin_col = next((i for i, h in enumerate(headers) if "jshsh" in h.lower() or "pinfl" in h.lower()), 2)
+    grp_col = next((i for i, h in enumerate(headers) if "guruh" in h.lower() or "yo'nalish" in h.lower()), None)
+    stop_words = {
+        "shartnoma", "shartnomasi", "shartnomasini", "kontrakt", "kontrakti", "kontraktini",
+        "jshshr", "jshr", "pinfl", "oquv", "yili", "yil", "uchun", "oxirgi", "yangi",
+        "2026", "2027", "2026-2027", "2025", "2025-2026", "pdf", "menga", "ber", "bering",
+        "yubor", "yuboring", "tashla", "tashlang", "olib", "olish", "ol", "top", "topib",
+        "talaba", "talabaning", "talabalar", "fish", "f.i.sh", "ismi", "familiya", "bolim",
+        "bulim", "bolimidan", "bulimidan", "kerak", "va", "ham", "shu", "bu", "boyicha",
+    }
+    q_norm = _norm_tok(q)
+    keywords = [_stem_uz(t) for t in re.split(r"[^a-z0-9-]+", q_norm) if len(t) >= 2 and t not in stop_words]
+    if not keywords:
+        return []
+    scored = []
+    for r in rows:
+        name = r[name_col] if name_col < len(r) else ""
+        pin = re.sub(r"\D", "", r[pin_col] if pin_col < len(r) else "")
+        grp = r[grp_col] if grp_col is not None and grp_col < len(r) else ""
+        hay = _norm_tok(name + " " + grp)
+        score = sum(1 for kw in keywords if kw in hay)
+        if score > 0 and len(pin) == 14:
+            scored.append((score, pin, name, grp))
+    scored.sort(key=lambda x: (-x[0], x[2]))
+    return [(p, n, g) for _, p, n, g in scored[:5]]
+
+
+async def _utas_get_token(client: httpx.AsyncClient, force: bool = False) -> str:
+    now = time.time()
+    if not force and _utas_token_cache["token"] and (now - _utas_token_cache["ts"] < 900):
+        return _utas_token_cache["token"]
+    if not UTAS_LOGIN or not UTAS_PASSWORD:
+        raise RuntimeError("Render Environment bo'limida UTAS_LOGIN va UTAS_PASSWORD sozlanmagan.")
+    r = await client.post(
+        f"{UTAS_API_BASE}/auth/login",
+        json={"login": UTAS_LOGIN, "password": UTAS_PASSWORD},
+        headers={"Content-Type": "application/json"},
+    )
+    if r.status_code != 200:
+        raise RuntimeError(f"UTAS login xato (HTTP {r.status_code}).")
+    data = r.json()
+    tok = data.get("access_token") or (data.get("data") or {}).get("access_token") or ""
+    if not tok:
+        raise RuntimeError("UTAS javobida access_token topilmadi.")
+    _utas_token_cache["token"] = tok
+    _utas_token_cache["ts"] = now
+    return tok
+
+
+def _contract_sort_key(item: dict):
+    cy = str(item.get("contract_year") or "").strip()
+    cd = str(item.get("contract_date") or "").strip()
+    cr = str(item.get("created_at") or "").strip()
+    up = str(item.get("updated_at") or "").strip()
+    has_pdf = 1 if str(item.get("contract_url") or "").strip() else 0
+    is_2026 = 1 if ("2026" in cy or "2026" in cd or "2027" in cy or "2026-2027" in cy) else 0
+    yr_num = int(cy[:4]) if cy[:4].isdigit() else (int(cr[:4]) if cr[:4].isdigit() else 0)
+    return (has_pdf, is_2026, yr_num, cr, up)
+
+
+async def fetch_utas_latest_contract(query: str, prefer_year: str = "2026"):
+    """JSHSHR yoki F.I.SH bo'yicha UTAS admin tizimidan eng oxirgi (2026-2027) shartnoma ma'lumotini qaytaradi.
+    Returns dict: {"item": ..., "pdf_url": ..., "pdf_bytes": ..., "error": ...}
+    """
+    candidates = []
+    # 1) Agar matnda 14 xonali JSHSHR bo'lsa to'g'ridan-to'g'ri, aks holda TAF-TYUTOR bazasidan JSHSHR topamiz
+    taf_hits = await find_taf_pinfl_by_query(query)
+    for pin, _, _ in taf_hits:
+        if pin and pin not in candidates:
+            candidates.append(pin)
+
+    # 2) Agar F.I.SH TAF bazadan topilmasa, to'g'ridan-to'g'ri UTAS search bilan qidiramiz
+    if not candidates:
+        stop_words = {
+            "shartnoma", "shartnomasi", "shartnomasini", "kontrakt", "kontrakti", "kontraktini",
+            "jshshr", "jshr", "pinfl", "oquv", "yili", "yil", "uchun", "oxirgi", "yangi",
+            "2026", "2027", "2026-2027", "2025", "2025-2026", "pdf", "menga", "ber", "bering",
+            "yubor", "yuboring", "tashla", "tashlang", "olib", "olish", "ol", "top", "topib",
+            "talaba", "talabaning", "talabalar", "fish", "f.i.sh", "ismi", "familiya", "bolim",
+            "bulim", "bolimidan", "bulimidan", "kerak", "va", "ham", "shu", "bu", "boyicha",
+        }
+        q_clean = " ".join(
+            t for t in re.split(r"[^\w-]+", (query or "").strip())
+            if len(t) >= 2 and _norm_tok(t) not in stop_words
+        )
+        if q_clean:
+            candidates.append(q_clean)
+
+    if not candidates:
+        return {"error": "Iltimos, talabaning 14 xonali JSHSHR raqami yoki F.I.SH sini aniq yozing."}
+
+    async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
+        tok = await _utas_get_token(client)
+        all_items = []
+        for term in candidates[:3]:
+            for attempt in range(2):
+                r = await client.get(
+                    f"{UTAS_API_BASE}/enrolled-students",
+                    params={"page": 1, "limit": 25, "search": term},
+                    headers={"Authorization": tok},
+                )
+                if r.status_code == 401 and attempt == 0:
+                    tok = await _utas_get_token(client, force=True)
+                    continue
+                if r.status_code == 200:
+                    arr = (r.json() or {}).get("enrolled_students") or []
+                    all_items.extend(arr)
+                break
+            if all_items:
+                break
+
+        if not all_items:
+            return {"error": f"Shartnoma topilmadi (qidiruv: {', '.join(candidates[:2])})."}
+
+        # Eng oxirgi (2026-2027) va PDF bor yozuvni tanlaymiz
+        all_items.sort(key=_contract_sort_key, reverse=True)
+        best = all_items[0]
+        raw_url = str(best.get("contract_url") or "").strip()
+        pdf_url = raw_url if raw_url.startswith("http") else (f"https://{raw_url}" if raw_url else "")
+        pdf_bytes = b""
+        if pdf_url:
+            try:
+                pr = await client.get(pdf_url)
+                if pr.status_code == 200 and pr.content[:4] == b"%PDF":
+                    pdf_bytes = pr.content
+            except Exception as exc:
+                print(f"Shartnoma PDF yuklashda xato: {exc}")
+
+        return {"item": best, "pdf_url": pdf_url, "pdf_bytes": pdf_bytes, "total_found": len(all_items)}
