@@ -255,11 +255,19 @@ async def _load_taf_sheets_live(force: bool = False):
     return _taf_cache
 
 
+_CYR_TO_LAT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo", "ж": "j",
+    "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o",
+    "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "x", "ц": "ts",
+    "ч": "ch", "ш": "sh", "щ": "sh", "ъ": "", "ы": "i", "ь": "", "э": "e", "ю": "yu",
+    "я": "ya", "ў": "o", "қ": "q", "ғ": "g", "ҳ": "h",
+}
+
 def _norm_tok(text: str) -> str:
+    s = (text or "").lower()
+    s = "".join(_CYR_TO_LAT.get(ch, ch) for ch in s)
     return (
-        (text or "")
-        .lower()
-        .replace("o'", "o")
+        s.replace("o'", "o")
         .replace("o‘", "o")
         .replace("g'", "g")
         .replace("g‘", "g")
@@ -267,6 +275,12 @@ def _norm_tok(text: str) -> str:
         .replace("’", "")
         .replace("`", "")
     )
+
+def _stem_uz(tok: str) -> str:
+    for suf in ("ning", "dagi", "lari", "lar", "dan", "ga", "ni", "da"):
+        if len(tok) > len(suf) + 2 and tok.endswith(suf):
+            return tok[: -len(suf)]
+    return tok
 
 
 async def fetch_taf_students_context(query: str = "", max_chars: int = 14000) -> str:
@@ -430,7 +444,7 @@ async def find_taf_student_photos(query: str, max_results: int = 5):
         "chiqar", "chiqarib", "guruh", "va", "bilan", "uchun", "ham", "shu", "bu", "ning",
     }
     q_norm = _norm_tok(query or "")
-    keywords = [t for t in re.split(r"[^a-z0-9-]+", q_norm) if len(t) >= 2 and t not in stop_words]
+    keywords = [_stem_uz(t) for t in re.split(r"[^a-z0-9-]+", q_norm) if len(t) >= 2 and t not in stop_words]
     if not keywords:
         return []
 
