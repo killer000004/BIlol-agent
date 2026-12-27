@@ -79,7 +79,7 @@ user_client = TelegramClient(StringSession(TG_STRING_SESSION), API_ID, API_HASH)
 bot_client = TelegramClient("bot_session", API_ID, API_HASH)
 
 chat_history: List[Dict[str, str]] = []
-always_voice: bool = False
+always_voice: bool = True
 known_contacts: Dict[int, str] = {}
 last_task_context: Dict[str, Any] = {
     "sender_id": None,
@@ -309,10 +309,23 @@ async def transcribe_voice(file_path: pathlib.Path) -> str:
 
 
 async def text_to_voice_file(text: str, out_path: pathlib.Path) -> pathlib.Path | None:
-    if edge_tts is None:
-        return None
-    clean = re.sub(r"[*_`#>]+", "", text).strip()
+    clean = re.sub(r"[*_`#>]+", "", text or "").strip()
     if not clean:
+        return None
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    # 1) Agar ElevenLabs kalit va ovoz kodi bo'lsa, birinchi shundan (Bilolning o'z ovozi)
+    if ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID:
+        try:
+            mp3_bytes = await asyncio.to_thread(
+                elevenlabs_tts_bytes, clean[:1200], ELEVENLABS_VOICE_ID, ELEVENLABS_API_KEY
+            )
+            if mp3_bytes and len(mp3_bytes) > 500:
+                out_path.write_bytes(mp3_bytes)
+                return out_path
+        except Exception as el_exc:
+            print(f"⚠️ ElevenLabs TTS fallback -> EdgeTTS: {el_exc}")
+    # 2) Zaxira: Edge TTS (uz-UZ-SardorNeural)
+    if edge_tts is None:
         return None
     try:
         comm = edge_tts.Communicate(clean[:1500], "uz-UZ-SardorNeural")
@@ -813,19 +826,20 @@ Foydalanuvchi xabari: {user_msg}
     reply_text = plan.get("reply_to_owner") or "Tayyor!"
     chat_history.append({"role": "assistant", "content": reply_text})
     want_voice = is_voice or always_voice or any(k in user_msg.lower() for k in ["ovoz bilan", "ovozda ayt", "gapirib ber"])
+    await event.reply(reply_text)
     if want_voice:
         v_out = OUTPUTS_DIR / f"reply_{event.id}.mp3"
         v_file = await text_to_voice_file(reply_text, v_out)
         if v_file:
-            await bot_client.send_file(
-                event.chat_id,
-                str(v_file),
-                voice_note=True,
-                caption=reply_text[:950],
-                reply_to=event.id,
-            )
-            return
-    await event.reply(reply_text)
+            try:
+                await bot_client.send_file(
+                    event.chat_id,
+                    str(v_file),
+                    voice_note=True,
+                    reply_to=event.id,
+                )
+            except Exception as ve:
+                print(f"⚠️ Ovozli xabar yuborishda xato: {ve}")
 
 
 MAIN_LOOP = None
