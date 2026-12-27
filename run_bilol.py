@@ -27,6 +27,7 @@ from knowledge import (
     extract_text_from_file,
     fetch_supabase_summary,
     fetch_taf_students_context,
+    fetch_utas_latest_contract,
     find_taf_student_photos,
     fetch_websites_data,
     search_local_directories,
@@ -590,7 +591,7 @@ async def on_owner_chat(event):
     recent_history = "\n".join(f"{m['role']}: {m['content']}" for m in chat_history[-8:])
 
     extra_ctx = ""
-    if any(w in user_msg.lower() for w in ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo", "http", "tyutor", "taf", "iqtisodiyot", "baza", "malumot", "ma'lumot", "qancha", "nechta", "soni", "statistika", "royxat", "ro'yxat", "oquvchi", "o'quvchi", "veb", "rasm", "rasmi", "rasmini", "rasmlar", "foto", "surat", "3x4", "obyektivka"]):
+    if any(w in user_msg.lower() for w in ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo", "http", "tyutor", "taf", "iqtisodiyot", "baza", "malumot", "ma'lumot", "qancha", "nechta", "soni", "statistika", "royxat", "ro'yxat", "oquvchi", "o'quvchi", "veb", "rasm", "rasmi", "rasmini", "rasmlar", "foto", "surat", "3x4", "obyektivka", "shartnoma", "shartnomasi", "shartnomasini", "kontrakt", "jshshr", "jshr", "pinfl"]):
         extra_ctx = await collect_all_context(user_msg)
 
     action_prompt = f"""
@@ -637,6 +638,55 @@ Foydalanuvchi xabari: {user_msg}
         plan = {"action": "chat", "reply_to_owner": ai_text(action_prompt + "\nFaqat oddiy matnda javob bering.")}
 
     act = plan.get("action", "chat")
+
+
+    # Agar foydalanuvchi shartnoma (2026-2027) so'rasa, UTAS admin tizimidan JSHSHR yoki F.I.SH bo'yicha olib PDF yuborish
+    if any(w in user_msg.lower() for w in ["shartnoma", "kontrakt"]) and not any(w in user_msg.lower() for w in ["jadval", "excel", "statistika", "nechta"]):
+        plan_targets = [int(t) for t in (plan.get("target_ids") or []) if str(t).lstrip("-").isdigit()]
+        send_to_ids = plan_targets if (act == "send_message" and plan_targets) else [OWNER_ID]
+        try:
+            await bot_client.send_message(OWNER_ID, "⏳ UTAS Shartnoma bo'limidan **2026-2027** shartnomasi qidirilmoqda...")
+            res = await fetch_utas_latest_contract(user_msg, prefer_year="2026")
+            if res.get("error"):
+                await bot_client.send_message(OWNER_ID, f"❌ {res['error']}")
+                return
+            it = res["item"]
+            fio = " ".join(x for x in [it.get("last_name"), it.get("first_name"), it.get("patronym")] if x).strip() or "Talaba"
+            pinfl = it.get("passport_pinfl") or ""
+            cnum = it.get("contract_number") or ""
+            cyear = it.get("contract_year") or ""
+            cdate = it.get("contract_date") or ""
+            spec = it.get("speciality") or ""
+            shift = it.get("shift") or ""
+            price = it.get("price") or ""
+            caption = (
+                f"📄 **Shartnoma (oxirgi: {cyear or cdate})**\n"
+                f"👤 **{fio}**\n"
+                f"🆔 JSHSHR: `{pinfl}`\n"
+                f"📝 №: `{cnum}` | Sana: {cdate}\n"
+                f"🎓 Yo'nalish: {spec} ({shift})\n"
+                f"💰 Summa: {price}"
+            )
+            pdf_bytes = res.get("pdf_bytes") or b""
+            if pdf_bytes:
+                OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+                safe_pin = re.sub(r"\W+", "_", pinfl or fio)[:40]
+                pdf_path = OUTPUTS_DIR / f"shartnoma_{cyear or '2026'}_{safe_pin}.pdf"
+                pdf_path.write_bytes(pdf_bytes)
+                for tid in send_to_ids:
+                    await bot_client.send_file(tid, str(pdf_path), caption=caption)
+                if send_to_ids != [OWNER_ID]:
+                    await bot_client.send_message(OWNER_ID, f"✅ Shartnoma PDF {send_to_ids} ga yuborildi.")
+            else:
+                purl = res.get("pdf_url") or ""
+                extra_link = f"\n🔗 Havola: {purl}" if purl else "\n⚠️ PDF fayl topilmadi."
+                for tid in send_to_ids:
+                    await bot_client.send_message(tid, caption + extra_link)
+            return
+        except Exception as exc:
+            print("fetch_utas_latest_contract xato:", exc)
+            await bot_client.send_message(OWNER_ID, f"⚠️ Shartnoma olishda xatolik: {exc}")
+            return
 
     # Agar foydalanuvchi talaba rasmini so'rasa, bazadan haqiqiy rasmni yuklab Telegram'ga yuborish
     if any(w in user_msg.lower() for w in ["rasm", "foto", "surat", "3x4", "obyektivka"]) and act != "create_file":
