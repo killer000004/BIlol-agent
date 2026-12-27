@@ -806,6 +806,26 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
                 self.wfile.write(resp)
             return
 
+        if self.path == "/tts":
+            if self.headers.get("Authorization", "") != f"Bearer {VOICE_SECRET}":
+                self.send_response(401)
+                self._send_cors()
+                self.end_headers()
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            txt = body.get("text", "").strip()
+            vid = body.get("voice_id", "") or ELEVENLABS_VOICE_ID
+            audio_b64, tts_src, tts_err = synthesize_web_audio_b64(txt, voice_id=vid)
+            resp = json.dumps({"audio_b64": audio_b64, "tts_source": tts_src, "tts_error": tts_err}, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self._send_cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
         if self.path != "/ask":
             self.send_response(404)
             self._send_cors()
@@ -833,8 +853,8 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
         reply = ai_text(prompt)
         voice_id = body.get("voice_id", "")
         el_key = body.get("elevenlabs_key", "")
-        audio_b64 = synthesize_web_audio_b64(reply, voice_id=voice_id, api_key=el_key)
-        resp = json.dumps({"reply": reply, "audio_b64": audio_b64}, ensure_ascii=False).encode("utf-8")
+        audio_b64, tts_src, tts_err = synthesize_web_audio_b64(reply, voice_id=voice_id, api_key=el_key)
+        resp = json.dumps({"reply": reply, "audio_b64": audio_b64, "tts_source": tts_src, "tts_error": tts_err}, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self._send_cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -848,7 +868,7 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
 
 
 ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "sk_de7a313b5dfc2791b12cd6d3fb348c2f79cbecf1e6c5547e").strip()
-ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
+ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "agoC45V78njTIxYzwmSb").strip()
 
 def elevenlabs_clone_voice(audio_bytes: bytes, filename: str, api_key: str) -> str:
     ext = pathlib.Path(filename or "voice.mp3").suffix.lower()
@@ -903,32 +923,47 @@ def elevenlabs_tts_bytes(text: str, voice_id: str, api_key: str) -> bytes:
     with urllib.request.urlopen(req, timeout=30) as resp:
         return resp.read()
 
-def synthesize_web_audio_b64(text: str, voice_id: str = "", api_key: str = "") -> str:
+def synthesize_web_audio_b64(text: str, voice_id: str = "", api_key: str = "") -> tuple:
     import base64 as _b64
+    import tempfile
     key = (api_key or ELEVENLABS_API_KEY).strip()
     vid = (voice_id or ELEVENLABS_VOICE_ID).strip()
+    el_err = ""
     if key and vid:
         try:
             mp3 = elevenlabs_tts_bytes(text, vid, key)
             if mp3:
-                return _b64.b64encode(mp3).decode("ascii")
+                return _b64.b64encode(mp3).decode("ascii"), "elevenlabs", ""
+        except urllib.error.HTTPError as he:
+            el_err = f"ElevenLabs ({he.code}): {he.read().decode('utf-8', errors='ignore')[:180]}"
+            print("ElevenLabs TTS xato:", el_err)
         except Exception as e:
+            el_err = str(e)
             print("ElevenLabs TTS xato:", e)
     # Fallback: Edge TTS natural Uzbek voice (uz-UZ-SardorNeural)
-    try:
-        mp3_path = asyncio.run(synthesize_voice_mp3(text))
-        if mp3_path and os.path.exists(mp3_path):
-            with open(mp3_path, "rb") as af:
-                data = af.read()
-            try:
-                os.remove(mp3_path)
-            except Exception:
-                pass
-            if data:
-                return _b64.b64encode(data).decode("ascii")
-    except Exception as e:
-        print("Web EdgeTTS xato:", e)
-    return ""
+    if edge_tts is not None:
+        try:
+            clean = re.sub(r"[*_`#]", "", text or "").strip()[:1200]
+            if clean:
+                tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp3")
+                tmp_path = tmp.name
+                tmp.close()
+                async def _run_edge():
+                    comm = edge_tts.Communicate(clean, "uz-UZ-SardorNeural")
+                    await comm.save(tmp_path)
+                asyncio.run(_run_edge())
+                if os.path.exists(tmp_path):
+                    with open(tmp_path, "rb") as af:
+                        data = af.read()
+                    try:
+                        os.remove(tmp_path)
+                    except Exception:
+                        pass
+                    if data:
+                        return _b64.b64encode(data).decode("ascii"), "edge_tts", el_err
+        except Exception as e:
+            print("Web EdgeTTS xato:", e)
+    return "", "none", el_err
 
 def start_voice_server():
     server = HTTPServer(("0.0.0.0", VOICE_PORT), BilolVoiceHandler)
@@ -939,21 +974,35 @@ def start_voice_server():
 async def main():
     init_db()
     threading.Thread(target=start_voice_server, daemon=True).start()
-    await user_client.start()
+    user_ok = False
+    try:
+        await user_client.connect()
+        if await user_client.is_user_authorized():
+            user_ok = True
+            ume = await user_client.get_me()
+            print(f"👤 Userbot ulandi: {getattr(ume, 'first_name', '')} (ID: {getattr(ume, 'id', '')})")
+        else:
+            print("⚠️ Userbot (TG_STRING_SESSION) ulanmadi yoki eskirgan — Bot va Veb-API ishlashda davom etadi.")
+    except Exception as ue:
+        print(f"⚠️ Userbot xatosi (Bot ishlashda davom etadi): {ue}")
     await bot_client.start(bot_token=BOT_TOKEN)
     me = await bot_client.get_me()
     print(f"🤖 Bot ulandi: @{me.username} (ID: {me.id})")
     try:
+        status_note = "to'liq ishga tushdi!" if user_ok else "ishga tushdi! (Userbot sessiyasini yangilash kerak)"
         await bot_client.send_message(
             OWNER_ID,
-            "✅ Bilol AI tizimi (Telegram + Supabase + Ovozli yordamchi) to'liq ishga tushdi!",
+            f"✅ Bilol AI tizimi (Telegram + Supabase + Ovozli yordamchi) {status_note}",
         )
     except Exception:
         print("ℹ️ Telegramda botingizga kirib /start bosing — shundan keyin bot sizga yozadi.")
-    await asyncio.gather(
-        user_client.run_until_disconnected(),
-        bot_client.run_until_disconnected(),
-    )
+    if user_ok:
+        await asyncio.gather(
+            user_client.run_until_disconnected(),
+            bot_client.run_until_disconnected(),
+        )
+    else:
+        await bot_client.run_until_disconnected()
 
 
 if __name__ == "__main__":
