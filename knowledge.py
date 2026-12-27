@@ -192,3 +192,207 @@ async def fetch_supabase_summary(supabase_url: str, supabase_key: str) -> str:
             except Exception:
                 pass
     return "\n\n".join(parts)
+
+
+# ===== TAF-TYUTOR-IQTISODIYOT LIVE GOOGLE SHEET INTEGRATSIYASI =====
+import json
+import time
+from collections import Counter
+
+TAF_SHEET_ID = os.getenv("TAF_SHEET_ID", "1zSsaOgZ1_hwO9CVJR-1B00AUCDgxJ0rQkHnPjBmFwNk").strip()
+TAF_CACHE_TTL = 60  # soniya
+_taf_cache = {"ts": 0.0, "students": [], "headers": [], "groups": [], "group_headers": []}
+
+
+def _parse_gviz_json(raw_text: str):
+    m = re.search(r"google\.visualization\.Query\.setResponse\((.*)\);?\s*$", raw_text, re.S)
+    if not m:
+        return [], []
+    data = json.loads(m.group(1))
+    table = data.get("table", {})
+    cols = [(c.get("label") or c.get("id") or "").strip() for c in table.get("cols", [])]
+    rows = []
+    for r in table.get("rows", []):
+        cells = r.get("c") or []
+        vals = []
+        for idx in range(len(cols)):
+            cell = cells[idx] if idx < len(cells) else None
+            if not cell:
+                vals.append("")
+            else:
+                v = cell.get("f") if cell.get("f") is not None else cell.get("v")
+                vals.append("" if v is None else str(v).strip())
+        if any(vals):
+            rows.append(vals)
+    return cols, rows
+
+
+async def _load_taf_sheets_live(force: bool = False):
+    now = time.time()
+    if not force and _taf_cache["students"] and (now - _taf_cache["ts"] < TAF_CACHE_TTL):
+        return _taf_cache
+    if not TAF_SHEET_ID:
+        return _taf_cache
+    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+        for sheet_name, h_key, r_key in [
+            ("Students", "headers", "students"),
+            ("Groups", "group_headers", "groups"),
+        ]:
+            url = (
+                f"https://docs.google.com/spreadsheets/d/{TAF_SHEET_ID}/gviz/tq"
+                f"?tqx=out:json&headers=1&sheet={sheet_name}&_={int(now)}"
+            )
+            try:
+                resp = await client.get(url)
+                if resp.status_code == 200:
+                    cols, rows = _parse_gviz_json(resp.text)
+                    if cols and rows:
+                        _taf_cache[h_key] = cols
+                        _taf_cache[r_key] = rows
+            except Exception as exc:
+                print(f"TAF Sheet ({sheet_name}) o'qishda xato: {exc}")
+    _taf_cache["ts"] = now
+    return _taf_cache
+
+
+def _norm_tok(text: str) -> str:
+    return (
+        (text or "")
+        .lower()
+        .replace("o'", "o")
+        .replace("o‘", "o")
+        .replace("g'", "g")
+        .replace("g‘", "g")
+        .replace("'", "")
+        .replace("’", "")
+        .replace("`", "")
+    )
+
+
+async def fetch_taf_students_context(query: str = "", max_chars: int = 14000) -> str:
+    """TAF-TYUTOR-IQTISODIYOT (Google Sheets) bazasidan jonli talabalar va guruhlar ma'lumotini oladi."""
+    cache = await _load_taf_sheets_live()
+    headers = cache.get("headers") or []
+    rows = cache.get("students") or []
+    groups = cache.get("groups") or []
+    if not rows:
+        return ""
+
+    # Keraksiz/rasm ustunlarni qisqartirish
+    keep_idx = []
+    for i, h in enumerate(headers):
+        hl = h.lower()
+        if hl in {"rasm", "photo", "image"} or hl.startswith("столбец") or not h:
+            continue
+        keep_idx.append(i)
+
+    def row_to_dict(r):
+        return {headers[i]: (r[i] if i < len(r) else "") for i in keep_idx if (r[i] if i < len(r) else "").strip()}
+
+    def row_line(r):
+        parts = []
+        for i in keep_idx:
+            val = r[i] if i < len(r) else ""
+            if val:
+                parts.append(f"{headers[i]}: {val}")
+        return " | ".join(parts)
+
+    # Aniq statistikalar
+    grp_col = next((i for i, h in enumerate(headers) if "guruh" in h.lower() or "yo'nalish" in h.lower()), None)
+    gender_col = next((i for i, h in enumerate(headers) if "jinsi" in h.lower()), None)
+    housing_col = next((i for i, h in enumerate(headers) if "uy-joy" in h.lower() or "turar" in h.lower()), None)
+    social_col = next((i for i, h in enumerate(headers) if "ijtimoiy" in h.lower()), None)
+    orphan_col = next((i for i, h in enumerate(headers) if "yetim" in h.lower()), None)
+    family_col = next((i for i, h in enumerate(headers) if "oilaviy" in h.lower()), None)
+
+    summary_lines = [
+        "=== TAF-TYUTOR-IQTISODIYOT JONLI BAZA (https://killer000004.github.io/TAF-TYUTOR-IQTISODIYOT/) ===",
+        f"JAMI TALABALAR SONI: {len(rows)} nafar",
+        f"JAMI GURUHLAR SONI: {len(groups)} ta",
+    ]
+    if grp_col is not None:
+        gc = Counter(r[grp_col] for r in rows if grp_col < len(r) and r[grp_col])
+        summary_lines.append("Guruhlar kesimida: " + ", ".join(f"{k}: {v}" for k, v in gc.most_common(40)))
+    if gender_col is not None:
+        c = Counter(r[gender_col] for r in rows if gender_col < len(r) and r[gender_col])
+        summary_lines.append("Jinsi bo'yicha: " + ", ".join(f"{k}: {v}" for k, v in c.most_common(10)))
+    if housing_col is not None:
+        c = Counter(r[housing_col] for r in rows if housing_col < len(r) and r[housing_col])
+        summary_lines.append("Uy-joy bo'yicha: " + ", ".join(f"{k}: {v}" for k, v in c.most_common(15)))
+    if social_col is not None:
+        c = Counter(r[social_col] for r in rows if social_col < len(r) and r[social_col])
+        summary_lines.append("Ijtimoiy toifa: " + ", ".join(f"{k}: {v}" for k, v in c.most_common(15)))
+    if orphan_col is not None:
+        c = Counter(r[orphan_col] for r in rows if orphan_col < len(r) and r[orphan_col])
+        summary_lines.append("Yetimlik toifasi: " + ", ".join(f"{k}: {v}" for k, v in c.most_common(10)))
+    if family_col is not None:
+        c = Counter(r[family_col] for r in rows if family_col < len(r) and r[family_col])
+        summary_lines.append("Oilaviy holati: " + ", ".join(f"{k}: {v}" for k, v in c.most_common(10)))
+
+    # So'rov bo'yicha aqlli qidiruv / filtrlash
+    stop_words = {
+        "va", "yoki", "bilan", "uchun", "ham", "ber", "bering", "kerak", "menga",
+        "talaba", "talabalar", "royxat", "royxati", "royxatini", "haqida", "malumot",
+        "nechta", "qancha", "kim", "qaysi", "chiqar", "chiqarib", "tayyorla", "tayyorlab",
+        "yubor", "yuboring", "qilib", "qil", "sayt", "saytdan", "bazadan", "baza",
+        "jadval", "jadvali", "excel", "word", "pdf", "fayl", "rahbar", "rahbarga",
+        "kurs", "bolgan", "bor", "soni", "hamma", "barcha", "umumiy", "ta",
+    }
+    q_norm = _norm_tok(query or "")
+    raw_tokens = [t for t in re.split(r"[^a-z0-9-]+", q_norm) if len(t) >= 2]
+    keywords = [t for t in raw_tokens if t not in stop_words]
+
+    def _is_filled(val: str) -> bool:
+        v = (val or "").strip().lower()
+        return v not in {"", "-", "—", "yo'q", "yoq", "null", "none", "0", "yo‘q"}
+
+    matched = []
+    filter_note = ""
+    if ("yetim" in q_norm or "boquvchi" in q_norm) and orphan_col is not None:
+        matched = [(idx, r) for idx, r in enumerate(rows, 1) if orphan_col < len(r) and _is_filled(r[orphan_col])]
+        filter_note = "Yetimlik toifasi mavjud talabalar"
+    elif "ijtimoiy" in q_norm and social_col is not None:
+        matched = [(idx, r) for idx, r in enumerate(rows, 1) if social_col < len(r) and _is_filled(r[social_col])]
+        filter_note = "Ijtimoiy toifa mavjud talabalar"
+    elif ("ttj" in q_norm or "yotoqxona" in q_norm) and housing_col is not None:
+        matched = [(idx, r) for idx, r in enumerate(rows, 1) if housing_col < len(r) and ("ttj" in _norm_tok(r[housing_col]) or "yotoqxona" in _norm_tok(r[housing_col]))]
+        filter_note = "Yotoqxona / TTJ talabalari"
+    elif "ijara" in q_norm and housing_col is not None:
+        matched = [(idx, r) for idx, r in enumerate(rows, 1) if housing_col < len(r) and "ijara" in _norm_tok(r[housing_col])]
+        filter_note = "Ijarada turuvchi talabalar"
+    elif any(w in q_norm for w in ["ayol", "qiz", "qizlar"]) and gender_col is not None:
+        matched = [(idx, r) for idx, r in enumerate(rows, 1) if gender_col < len(r) and "ayol" in _norm_tok(r[gender_col])]
+        filter_note = "Ayol / qiz talabalar"
+    elif keywords:
+        scored = []
+        for idx, r in enumerate(rows, 1):
+            hay = _norm_tok(" ".join(r[i] if i < len(r) else "" for i in keep_idx))
+            score = sum(1 for kw in keywords if kw in hay)
+            if score > 0:
+                scored.append((score, idx, r))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        matched = [(idx, r) for _, idx, r in scored]
+    else:
+        matched = [(idx, r) for idx, r in enumerate(rows, 1)]
+
+    if filter_note:
+        summary_lines.append(f"Filtr ({filter_note}) bo'yicha mos kelganlar: {len(matched)} nafar")
+    elif keywords:
+        summary_lines.append(f"Qidiruv so'zlari ({', '.join(keywords)}) bo'yicha mos kelganlar: {len(matched)} nafar")
+    else:
+        summary_lines.append("Umumiy ro'yxatdan namuna qatorlar:")
+
+    out = ["\n".join(summary_lines)]
+    used_len = len(out[0])
+    limit = 150 if keywords else 40
+    added = 0
+    for idx, r in matched[:limit]:
+        line = f"{idx}. {row_line(r)}"
+        if used_len + len(line) + 2 > max_chars:
+            out.append(f"... (yana {len(matched) - added} ta mos yozuv bor — torroq filtr yoki guruh nomi bilan so'rashingiz mumkin)")
+            break
+        out.append(line)
+        used_len += len(line) + 1
+        added += 1
+
+    return "\n".join(out)
