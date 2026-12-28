@@ -22,7 +22,7 @@ try:
 except ImportError:
     edge_tts = None
 
-from generators import generate_docx, generate_pdf, generate_xlsx
+from generators import build_payment_comparison_report, generate_docx, generate_pdf, generate_xlsx
 from knowledge import (
     extract_text_from_file,
     fetch_supabase_summary,
@@ -619,6 +619,63 @@ async def on_owner_chat(event):
     owner_file_path = last_task_context.get("owner_media_file") or ""
     owner_file_text = last_task_context.get("owner_media_text") or ""
     owner_file_name = pathlib.Path(owner_file_path).name if owner_file_path else ""
+
+
+    # Agar foydalanuvchi Excel/CSV to'lov faylini tashlab, baza bilan solishtirish (% / qarzdorlar + rasm) ni so'rasa
+    ulow_pay = user_msg.lower()
+    if (
+        owner_file_path
+        and pathlib.Path(owner_file_path).suffix.lower() in {".xlsx", ".csv"}
+        and any(w in ulow_pay for w in ["%", "foiz", "qarz", "qarzdor", "to'lamagan", "tolamagan", "to'lov", "tolov", "shartnoma", "kontrakt", "solishtir", "taqqosla"])
+        and any(w in ulow_pay for w in ["baza", "solishtir", "taqqosla", "exzel", "excel", "word", "docx", "tayyorla", "chiqar", "ro'yxat", "royxat", "rasm", "qarzdor"])
+    ):
+        m_thr = re.search(r"(\d{1,3})\s*(?:%|foiz)", ulow_pay)
+        thr = float(m_thr.group(1)) if m_thr else 40.0
+        out_fmt = "docx" if any(w in ulow_pay for w in ["word", "docx"]) else "xlsx"
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_file = OUTPUTS_DIR / f"qarzdorlar_{int(thr)}pct_{ts}.{out_fmt}"
+        await event.reply(
+            f"⏳ `{owner_file_name}` dagi BARCHA talabalar TAF-TYUTOR bazasi (428+) bilan solishtirilyapti "
+            f"(mezon: ≤{int(thr)}% / qarzdorlar, rasmlar bilan {out_fmt.upper()})..."
+        )
+        try:
+            rep = await build_payment_comparison_report(
+                pathlib.Path(owner_file_path),
+                out_file,
+                threshold_pct=thr,
+                fmt=out_fmt,
+                include_photos=True,
+            )
+            if rep.get("error"):
+                await event.reply(f"❌ {rep['error']}")
+                return
+            last_task_context["output_file"] = str(out_file)
+            top_grp = ", ".join(f"{g}: {c}" for g, c in (rep.get("group_counts") or [])[:8])
+            summary = (
+                f"✅ **To'liq solishtirish yakunlandi (≤{int(thr)}% / Qarzdorlar)!**\n"
+                f"• Fayldagi jami qatorlar: **{rep['total_file_rows']}**\n"
+                f"• TAF-TYUTOR bazasidagi jami talabalar: **{rep['total_taf']}**\n"
+                f"• Baza bilan mos kelgan: **{rep['matched']}**\n"
+                f"• **≤{int(thr)}% / qarzdorlar: {rep['flagged_count']} nafar** (rasm joylandi: {rep['photos_embedded']} ta)\n"
+                f"• To'lov faylida topilmagan baza talabalari: **{rep['missing_count']} nafar**\n"
+                + (f"• Guruhlar (top): {top_grp}" if top_grp else "")
+            )
+            await bot_client.send_file(event.chat_id, str(out_file), caption=summary[:950], reply_to=event.id)
+            if always_voice:
+                v_out = OUTPUTS_DIR / f"pay_cmp_{event.id}.mp3"
+                v_file = await text_to_voice_file(
+                    f"Solishtirish yakunlandi. {rep['total_taf']} ta talaba tekshirildi. "
+                    f"{int(thr)} foiz va undan past to'lagan hamda qarzdorlar soni {rep['flagged_count']} nafar. "
+                    f"Faylda topilmaganlar {rep['missing_count']} nafar. Tayyor faylni yubordim.",
+                    v_out,
+                )
+                if v_file:
+                    await bot_client.send_file(event.chat_id, str(v_file), voice_note=True, reply_to=event.id)
+            return
+        except Exception as pe:
+            print("build_payment_comparison_report xato:", pe)
+            await event.reply(f"⚠️ Solishtirishda xatolik: {pe}")
+            return
 
     extra_ctx = ""
     need_ctx_kw = ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "exzel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo", "http", "tyutor", "taf", "iqtisodiyot", "baza", "malumot", "ma'lumot", "qancha", "nechta", "soni", "statistika", "royxat", "ro'yxat", "oquvchi", "o'quvchi", "veb", "rasm", "rasmi", "rasmini", "rasmlar", "foto", "surat", "3x4", "obyektivka", "shartnoma", "shartnomasi", "shartnomasini", "kontrakt", "jshshr", "jshr", "pinfl", "solishtir", "taqqosla", "tekshir", "farqi", "tahlil", "namuna"]
