@@ -300,9 +300,10 @@ async def _download_thumb_bytes(client: httpx.AsyncClient, sem: asyncio.Semaphor
 async def build_payment_comparison_report(
     file_path: pathlib.Path,
     out_path: pathlib.Path,
-    threshold_pct: float = 40.0,
+    threshold_pct: float | None = 40.0,
     fmt: str = "xlsx",
     include_photos: bool = True,
+    mode: str = "pct",
 ) -> Dict[str, Any]:
     """Yuklangan Excel/CSV fayldagi BARCHA talabalarni TAF-TYUTOR jonli bazasi bilan to'liq solishtirib,
     threshold_pct (masalan 40%) va undan past to'laganlar hamda qarzdorlar hisobotini
@@ -450,13 +451,29 @@ async def build_payment_comparison_report(
         if debt_sum is None and total_sum is not None and paid_sum is not None:
             debt_sum = max(0.0, total_sum - paid_sum)
 
-        # Determine flagged condition (<= threshold_pct OR debtor)
-        is_low = (pct_val is not None and pct_val <= threshold_pct + 1e-6)
+        # Determine status & whether to include based on mode ("all" | "pct" | "debtors")
+        thr = float(threshold_pct) if threshold_pct is not None else 40.0
+        is_low = (pct_val is not None and pct_val <= thr + 1e-6)
         is_debtor = (debt_sum is not None and debt_sum > 0.01)
-        if is_low or (pct_val is None and is_debtor):
-            status = "To'lamagan (0%)" if (pct_val is not None and pct_val <= 0.01) else (
-                f"{pct_val:.1f}% (<= {int(threshold_pct)}%)" if is_low else "Qarzdor"
-            )
+        if pct_val is not None and pct_val <= 0.01:
+            status = "To'lamagan (0%)"
+        elif pct_val is not None and pct_val >= 99.9:
+            status = "To'liq to'lagan (100%)"
+        elif is_low and mode == "pct":
+            status = f"{pct_val:.1f}% (<= {int(thr)}%)"
+        elif pct_val is not None:
+            status = f"To'lagan ({pct_val:.1f}%)"
+        elif is_debtor:
+            status = "Qarzdor"
+        else:
+            status = "To'langan"
+
+        include_row = (
+            mode == "all"
+            or (mode == "debtors" and ((pct_val is not None and pct_val <= 0.01) or is_debtor))
+            or (mode == "pct" and (is_low or (pct_val is None and is_debtor)))
+        )
+        if include_row:
             flagged.append({
                 "name": trec["name"] or name_s,
                 "pinfl": trec["pinfl"] or pin,
@@ -478,7 +495,7 @@ async def build_payment_comparison_report(
     missing_taf = [taf_list[i] for i in range(len(taf_list)) if i not in matched_taf_indices]
 
     # Sort flagged by group then % ascending
-    flagged.sort(key=lambda x: (x["guruh"], x["pct"] if x["pct"] is not None else -1, x["name"]))
+    flagged.sort(key=lambda x: (x["guruh"], x["yonalish"], x["name"]) if mode == "all" else (x["guruh"], x["pct"] if x["pct"] is not None else -1, x["name"]))
 
     # Download thumbnails in parallel for flagged students (and optional missing)
     thumbs = {}
@@ -487,10 +504,10 @@ async def build_payment_comparison_report(
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
             tasks = [
                 _download_thumb_bytes(client, sem, item["photo_url"])
-                for item in flagged[:250]
+                for item in flagged[:500]
             ]
             results = await asyncio.gather(*tasks)
-            for item, b in zip(flagged[:250], results):
+            for item, b in zip(flagged[:500], results):
                 if b:
                     thumbs[item["pinfl"] or item["name"]] = b
 
@@ -499,12 +516,12 @@ async def build_payment_comparison_report(
 
     if fmt == "docx":
         doc = Document()
-        doc.add_heading(f"Shartnoma to'lovi: {int(threshold_pct)}% va past / Qarzdorlar hisoboti", level=0)
+        doc.add_heading("Barcha talabalar (rasm, guruh, yo'nalish)" if mode == "all" else ("Qarzdor talabalar hisoboti" if mode == "debtors" else f"Shartnoma to'lovi: {int(threshold_pct or 40)}% va past / Qarzdorlar"), level=0)
         doc.add_paragraph(
             f"Fayl: {file_path.name} ({total_file_rows} qator) | "
             f"TAF-TYUTOR bazada: {len(taf_list)} nafar | "
             f"Mos kelgan: {len(matched_taf_indices)} nafar | "
-            f"{int(threshold_pct)}% va past / qarzdor: {len(flagged)} nafar | "
+            f"Hisobotga kiritildi: {len(flagged)} nafar | "
             f"Faylda topilmagan: {len(missing_taf)} nafar"
         )
         t_cols = ["№", "Rasm", "F.I.SH / JSHSHR", "Yo'nalish / Kurs / Guruh", "To'lov (%)", "Qarzdorlik", "Holati"]
@@ -538,7 +555,7 @@ async def build_payment_comparison_report(
     else:
         wb = openpyxl.Workbook()
         ws = wb.active
-        ws.title = f"{int(threshold_pct)}% va past (Qarzdorlar)"
+        ws.title = "Barcha talabalar" if mode == "all" else ("Qarzdorlar" if mode == "debtors" else f"{int(threshold_pct or 40)}% va past")
         header_fill = PatternFill("solid", fgColor="1E3A8A")
         red_fill = PatternFill("solid", fgColor="FEE2E2")
         amber_fill = PatternFill("solid", fgColor="FEF3C7")
@@ -588,7 +605,9 @@ async def build_payment_comparison_report(
             else:
                 ws.row_dimensions[rn].height = 22
 
-            row_fill = red_fill if (it["pct"] is not None and it["pct"] <= 0.01) else (amber_fill if (it["pct"] is not None and it["pct"] <= threshold_pct) else None)
+            green_fill = PatternFill("solid", fgColor="DCFCE7")
+            _thr = float(threshold_pct) if threshold_pct is not None else 40.0
+            row_fill = red_fill if (it["pct"] is not None and it["pct"] <= 0.01) else (green_fill if (it["pct"] is not None and it["pct"] >= 99.9) else (amber_fill if (it["pct"] is not None and it["pct"] <= _thr) else None))
             for ci in range(1, len(cols_out) + 1):
                 c = ws.cell(row=rn, column=ci)
                 c.border = border
@@ -629,7 +648,7 @@ async def build_payment_comparison_report(
             ["Fayldagi jami qatorlar", total_file_rows],
             ["TAF-TYUTOR bazasidagi jami talabalar", len(taf_list)],
             ["Baza bilan mos kelgan talabalar", len(matched_taf_indices)],
-            [f"{int(threshold_pct)}% va past / Qarzdorlar soni", len(flagged)],
+            ["Hisobotga kiritilgan talabalar soni", len(flagged)],
             [f"Me'yordan yuqori to'laganlar", paid_ok],
             ["To'lov faylida topilmagan baza talabalari", len(missing_taf)],
             ["", ""],
