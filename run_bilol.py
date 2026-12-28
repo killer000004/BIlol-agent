@@ -626,17 +626,33 @@ async def on_owner_chat(event):
     if (
         owner_file_path
         and pathlib.Path(owner_file_path).suffix.lower() in {".xlsx", ".csv"}
-        and any(w in ulow_pay for w in ["%", "foiz", "qarz", "qarzdor", "to'lamagan", "tolamagan", "to'lov", "tolov", "shartnoma", "kontrakt", "solishtir", "taqqosla"])
+        and any(w in ulow_pay for w in ["%", "foiz", "qarz", "qarzdor", "to'lamagan", "tolamagan", "to'lov", "tolov", "shartnoma", "kontrakt", "solishtir", "taqqosla", "hamma", "hammasi", "barcha", "guruh", "yo'nalish", "yonalish"])
         and any(w in ulow_pay for w in ["baza", "solishtir", "taqqosla", "exzel", "excel", "word", "docx", "tayyorla", "chiqar", "ro'yxat", "royxat", "rasm", "qarzdor"])
     ):
         m_thr = re.search(r"(\d{1,3})\s*(?:%|foiz)", ulow_pay)
-        thr = float(m_thr.group(1)) if m_thr else 40.0
+        wants_all = any(w in ulow_pay for w in ["hamma", "hammasi", "hammasini", "barcha", "barchasi", "barchasini", "to'liq", "toliq", "umumiy"])
+        wants_debtors = any(w in ulow_pay for w in ["qarz", "qarzdor", "to'lamagan", "tolamagan"])
+        if m_thr and not wants_all:
+            cmp_mode = "pct"
+            thr = float(m_thr.group(1))
+            label_uz = f"≤{int(thr)}%"
+            fname_tag = f"qarzdorlar_{int(thr)}pct"
+        elif wants_all or not wants_debtors:
+            cmp_mode = "all"
+            thr = 40.0
+            label_uz = "barcha talabalar"
+            fname_tag = "barcha_talabalar"
+        else:
+            cmp_mode = "debtors"
+            thr = 0.0
+            label_uz = "qarzdorlar / to'lamaganlar"
+            fname_tag = "qarzdorlar"
         out_fmt = "docx" if any(w in ulow_pay for w in ["word", "docx"]) else "xlsx"
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        out_file = OUTPUTS_DIR / f"qarzdorlar_{int(thr)}pct_{ts}.{out_fmt}"
+        out_file = OUTPUTS_DIR / f"{fname_tag}_{ts}.{out_fmt}"
         await event.reply(
             f"⏳ `{owner_file_name}` dagi BARCHA talabalar TAF-TYUTOR bazasi (428+) bilan solishtirilyapti "
-            f"(mezon: ≤{int(thr)}% / qarzdorlar, rasmlar bilan {out_fmt.upper()})..."
+            f"(rejim: **{label_uz}**, rasm + guruh + yo'nalish bilan {out_fmt.upper()})..."
         )
         try:
             rep = await build_payment_comparison_report(
@@ -645,6 +661,7 @@ async def on_owner_chat(event):
                 threshold_pct=thr,
                 fmt=out_fmt,
                 include_photos=True,
+                mode=cmp_mode,
             )
             if rep.get("error"):
                 await event.reply(f"❌ {rep['error']}")
@@ -652,11 +669,11 @@ async def on_owner_chat(event):
             last_task_context["output_file"] = str(out_file)
             top_grp = ", ".join(f"{g}: {c}" for g, c in (rep.get("group_counts") or [])[:8])
             summary = (
-                f"✅ **To'liq solishtirish yakunlandi (≤{int(thr)}% / Qarzdorlar)!**\n"
+                f"✅ **To'liq solishtirish yakunlandi ({label_uz})!**\n"
                 f"• Fayldagi jami qatorlar: **{rep['total_file_rows']}**\n"
                 f"• TAF-TYUTOR bazasidagi jami talabalar: **{rep['total_taf']}**\n"
                 f"• Baza bilan mos kelgan: **{rep['matched']}**\n"
-                f"• **≤{int(thr)}% / qarzdorlar: {rep['flagged_count']} nafar** (rasm joylandi: {rep['photos_embedded']} ta)\n"
+                f"• **Hisobotga kiritildi ({label_uz}): {rep['flagged_count']} nafar** (rasm joylandi: {rep['photos_embedded']} ta)\n"
                 f"• To'lov faylida topilmagan baza talabalari: **{rep['missing_count']} nafar**\n"
                 + (f"• Guruhlar (top): {top_grp}" if top_grp else "")
             )
