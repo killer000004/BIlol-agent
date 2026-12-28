@@ -26,7 +26,7 @@ def extract_text_from_file(path: pathlib.Path, max_chars: int = 8000) -> str:
             with path.open("r", encoding="utf-8", errors="ignore") as f:
                 reader = csv.reader(f)
                 for idx, row in enumerate(reader):
-                    if idx > 80:
+                    if idx > 500:
                         break
                     rows.append(" | ".join(row))
             return "\n".join(rows)[:max_chars]
@@ -57,7 +57,7 @@ def extract_text_from_file(path: pathlib.Path, max_chars: int = 8000) -> str:
                 ws = wb[name]
                 parts.append(f"[Varaq: {name}]")
                 for idx, row in enumerate(ws.iter_rows(values_only=True)):
-                    if idx > 80:
+                    if idx > 500:
                         break
                     line = " | ".join(str(v) if v is not None else "" for v in row)
                     if line.strip(" |"):
