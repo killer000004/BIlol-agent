@@ -1,3 +1,4 @@
+```python
 import asyncio
 import datetime
 import json
@@ -1159,6 +1160,99 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
             self.wfile.write(resp)
             return
 
+        if self.path == "/voice-wake":
+            if self.headers.get("Authorization", "") != f"Bearer {VOICE_SECRET}":
+                self.send_response(401)
+                self._send_cors()
+                self.end_headers()
+                return
+            import base64 as _b64
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            audio_b64 = (body.get("audio_b64") or "").strip()
+            awaiting_cmd = bool(body.get("awaiting_command"))
+            pin_hdr = (self.headers.get("X-Owner-Pin") or "").strip()
+            is_owner = bool(OWNER_WEB_PIN and pin_hdr and hmac.compare_digest(pin_hdr, OWNER_WEB_PIN))
+            if not audio_b64:
+                resp = json.dumps({"triggered": False, "heard": "", "error": "empty audio"}).encode("utf-8")
+                self.send_response(200)
+                self._send_cors()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            try:
+                wav_bytes = _b64.b64decode(audio_b64)
+                tr_resp = ai_client.models.generate_content(
+                    model=GEMINI_MODEL,
+                    contents=[
+                        "Ushbu qisqa ovoz yozuvida nima deyilgan? Faqat aytilgan gapning aniq matnini yozing (agar shovqin yoki hech narsa deyilmagan bo'lsa bo'sh qoldiring).",
+                        types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
+                    ],
+                )
+                heard = (tr_resp.text or "").strip()
+            except Exception as tre:
+                resp = json.dumps({"triggered": False, "heard": "", "error": str(tre)}).encode("utf-8")
+                self.send_response(200)
+                self._send_cors()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+
+            hlow = heard.lower()
+            wake_words = ["bilol", "bilo", "bilal", "belol", "pilol", "билол", "било", "билал", "белол"]
+            has_wake = any(w in hlow for w in wake_words)
+            is_check = any(w in hlow for w in ["eshityapsan", "eshityapsiz", "qayerdasan", "shu yerdamisan"])
+            if not heard or (not has_wake and not awaiting_cmd):
+                resp = json.dumps({"triggered": False, "heard": heard}, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self._send_cors()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+
+            cleaned = re.sub(r"(?i)\b(biloljon|bilol|bilal|bilo|belol|билол|било|билал)\b", "", heard).strip(" ,.!?")
+            awaiting_next = False
+            if not cleaned or is_check:
+                reply = "Eshityapman, aka! Nima xizmat?"
+                awaiting_next = True
+            else:
+                ctx_prompt = (
+                    "Siz Bilol ismli o'zbek tilidagi shaxsiy ovozli yordamchisiz. "
+                    "Qisqa, aniq va tabiiy gapirib javob bering (ko'pi bilan 2-3 jumla)."
+                )
+                if not is_owner:
+                    priv_kw = ["shartnoma", "kontrakt", "jshshr", "pinfl", "rasm", "rasim", "talaba", "baza", "qarzdor", "ijara", "xabar", "topshiriq"]
+                    if any(k in hlow for k in priv_kw):
+                        reply = "Kechirasiz, bazadagi ma'lumotlarni faqat admin PIN bilan ko'rish mumkin."
+                    else:
+                        reply = ai_text(f"{ctx_prompt}\n\nSavol: {cleaned}")
+                else:
+                    reply = ai_text(f"{ctx_prompt}\n\nSavol: {cleaned}")
+
+            audio_out, tts_src, tts_err = synthesize_web_audio_b64(reply[:700])
+            resp = json.dumps({
+                "triggered": True,
+                "heard": heard,
+                "reply": reply,
+                "awaiting_next": awaiting_next,
+                "audio_b64": audio_out,
+                "tts_source": tts_src,
+                "tts_error": tts_err,
+            }, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self._send_cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
         if self.path != "/ask":
             self.send_response(404)
             self._send_cors()
@@ -1532,3 +1626,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+```
