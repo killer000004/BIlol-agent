@@ -1156,23 +1156,161 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
+        import base64 as _b64
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length).decode("utf-8"))
-        user_text = body.get("text", "").strip()
+        user_text = (body.get("text") or "").strip()
+        file_b64 = (body.get("file_b64") or "").strip()
+        filename = pathlib.Path(body.get("filename") or "fayl.xlsx").name
+        ulow = user_text.lower()
 
-        rows = get_today_messages()
-        today_brief = "\n".join(f"[{r['msg_time']}] {r['sender_name']}: {r['text']}" for r in rows[-20:])
-        prompt = (
-            "Siz Bilol ismli shaxsiy ovozli yordamchisiz. Foydalanuvchiga 'aka' deb hurmat bilan, "
-            "ovozda eshitish uchun qisqa (2-3 gap) o'zbek tilida javob bering.\n\n"
-            f"Bugungi Telegram xabarlari:\n{today_brief or 'Hozircha xabar yoq'}\n\n"
-            f"Buyruq: {user_text}"
-        )
-        reply = ai_text(prompt)
+        def _run_coro(coro):
+            return asyncio.run(coro)
+
+        uploaded_path = None
+        uploaded_text = ""
+        if file_b64:
+            try:
+                raw_bytes = _b64.b64decode(file_b64)
+                DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
+                uploaded_path = DOWNLOADS_DIR / f"web_{datetime.datetime.now().strftime('%H%M%S')}_{filename}"
+                uploaded_path.write_bytes(raw_bytes)
+                last_task_context["owner_media_file"] = str(uploaded_path)
+                uploaded_text = extract_text_from_file(uploaded_path, max_chars=20000) or ""
+                last_task_context["owner_media_text"] = uploaded_text
+            except Exception as fe:
+                print(f"Web fayl saqlashda xato: {fe}")
+        elif last_task_context.get("owner_media_file"):
+            p_prev = pathlib.Path(last_task_context["owner_media_file"])
+            if p_prev.exists():
+                uploaded_path = p_prev
+                uploaded_text = last_task_context.get("owner_media_text") or ""
+
+        photos_out = []
+        files_out = []
+        reply = ""
+
+        # 1) SHARTNOMA (2026-2027) QIDIRUV -> PDF
+        if any(w in ulow for w in ["shartnoma", "kontrakt"]) and not any(w in ulow for w in ["jadval", "excel", "exzel", "statistika", "nechta", "solishtir"]):
+            try:
+                res = _run_coro(fetch_utas_latest_contract(user_text, prefer_year="2026"))
+                if res.get("error"):
+                    reply = f"❌ {res['error']}"
+                else:
+                    it = res["item"]
+                    fio = " ".join(x for x in [it.get("last_name"), it.get("first_name"), it.get("patronym")] if x).strip() or "Talaba"
+                    pinfl = it.get("passport_pinfl") or ""
+                    cnum = it.get("contract_number") or ""
+                    cyear = it.get("contract_year") or ""
+                    cdate = it.get("contract_date") or ""
+                    spec = it.get("speciality") or ""
+                    shift = it.get("shift") or ""
+                    price = it.get("price") or ""
+                    reply = (
+                        f"📄 Shartnoma topildi ({cyear or cdate}): {fio}\n"
+                        f"🆔 JSHSHR: {pinfl} | №: {cnum}\n"
+                        f"🎓 {spec} ({shift}) | 💰 {price}"
+                    )
+                    pdf_bytes = res.get("pdf_bytes") or b""
+                    if pdf_bytes:
+                        safe_pin = re.sub(r"\W+", "_", pinfl or fio)[:40]
+                        files_out.append({
+                            "name": f"shartnoma_{cyear or '2026'}_{safe_pin}.pdf",
+                            "mime": "application/pdf",
+                            "b64": _b64.b64encode(pdf_bytes).decode("ascii"),
+                            "url": res.get("pdf_url") or "",
+                        })
+                    elif res.get("pdf_url"):
+                        files_out.append({"name": "Shartnoma PDF (havola)", "mime": "application/pdf", "url": res["pdf_url"]})
+            except Exception as ce:
+                reply = f"⚠️ Shartnoma olishda xatolik: {ce}"
+
+        # 2) EXCEL/CSV BAZA BILAN TO'LIQ SOLISHTIRISH (barcha / <=40% / qarzdorlar + rasmlar)
+        elif (
+            uploaded_path
+            and uploaded_path.suffix.lower() in {".xlsx", ".csv"}
+            and any(w in ulow for w in ["%", "foiz", "qarz", "qarzdor", "to'lamagan", "tolamagan", "to'lov", "tolov", "shartnoma", "kontrakt", "solishtir", "taqqosla", "hamma", "hammasi", "barcha", "guruh", "yo'nalish", "yonalish"])
+            and any(w in ulow for w in ["baza", "solishtir", "taqqosla", "exzel", "excel", "word", "docx", "tayyorla", "chiqar", "ro'yxat", "royxat", "rasm", "qarzdor", "hammasi", "barchasi"])
+        ):
+            m_thr = re.search(r"(\d{1,3})\s*(?:%|foiz)", ulow)
+            wants_all = any(w in ulow for w in ["hamma", "hammasi", "hammasini", "barcha", "barchasi", "barchasini", "to'liq", "toliq", "umumiy"])
+            wants_debtors = any(w in ulow for w in ["qarz", "qarzdor", "to'lamagan", "tolamagan"])
+            if m_thr and not wants_all:
+                cmp_mode, thr, label_uz, fname_tag = "pct", float(m_thr.group(1)), f"≤{int(m_thr.group(1))}%", f"qarzdorlar_{int(m_thr.group(1))}pct"
+            elif wants_all or not wants_debtors:
+                cmp_mode, thr, label_uz, fname_tag = "all", 40.0, "barcha talabalar", "barcha_talabalar"
+            else:
+                cmp_mode, thr, label_uz, fname_tag = "debtors", 0.0, "qarzdorlar", "qarzdorlar"
+            out_fmt = "docx" if any(w in ulow for w in ["word", "docx"]) else "xlsx"
+            ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            out_file = OUTPUTS_DIR / f"{fname_tag}_{ts}.{out_fmt}"
+            try:
+                rep = _run_coro(build_payment_comparison_report(uploaded_path, out_file, threshold_pct=thr, fmt=out_fmt, include_photos=True, mode=cmp_mode))
+                if rep.get("error"):
+                    reply = f"❌ {rep['error']}"
+                else:
+                    mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if out_fmt == "docx" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    files_out.append({
+                        "name": out_file.name,
+                        "mime": mime,
+                        "b64": _b64.b64encode(out_file.read_bytes()).decode("ascii"),
+                    })
+                    top_grp = ", ".join(f"{g}: {c}" for g, c in (rep.get("group_counts") or [])[:6])
+                    reply = (
+                        f"✅ To'liq solishtirish yakunlandi ({label_uz})!\n"
+                        f"• Fayldagi qatorlar: {rep['total_file_rows']} | Bazada: {rep['total_taf']}\n"
+                        f"• Mos kelgan: {rep['matched']} | Hisobotga kiritildi: {rep['flagged_count']} (rasmlar: {rep['photos_embedded']} ta)\n"
+                        f"• Faylda topilmagan: {rep['missing_count']}"
+                        + (f"\n• Guruhlar: {top_grp}" if top_grp else "")
+                    )
+            except Exception as pe:
+                reply = f"⚠️ Solishtirishda xatolik: {pe}"
+
+        # 3) TALABA RASMINI QIDIRISH
+        elif any(w in ulow for w in ["rasm", "foto", "surat", "3x4", "obyektivka"]):
+            try:
+                matches = _run_coro(find_taf_student_photos(user_text, max_results=6))
+                if matches:
+                    for st_name, st_grp, purl in matches:
+                        photos_out.append({"name": st_name, "group": st_grp, "url": purl})
+                    reply = f"🖼 {len(matches)} ta mos talaba rasmi topildi, aka!"
+                else:
+                    reply = "❌ Bazadan bu so'rov bo'yicha talaba rasmi topilmadi. Familiya/ism yoki guruh kodini aniqroq yozing."
+            except Exception as rxe:
+                reply = f"⚠️ Rasm qidirishda xatolik: {rxe}"
+
+        # 4) ODDIY SAVOL / BAZA / FAYLNI O'QISH / 3-BOSQICHLI AI ZANJIRI (NVIDIA -> OpenRouter -> Gemini)
+        if not reply:
+            extra_ctx = ""
+            need_ctx_kw = ["fayl", "sayt", "hujjat", "jadval", "davomat", "guruh", "talaba", "para", "dars", "tyutor", "taf", "iqtisodiyot", "baza", "malumot", "ma'lumot", "qancha", "nechta", "soni", "statistika", "royxat", "ro'yxat", "oquvchi", "o'quvchi", "solishtir", "taqqosla", "tekshir", "farqi", "tahlil", "yetim", "ijtimoiy", "ijara", "yotoqxona", "ttj"]
+            if uploaded_text or any(w in ulow for w in need_ctx_kw):
+                try:
+                    extra_ctx = _run_coro(collect_all_context(user_text))
+                except Exception as ctxe:
+                    print(f"Web context xato: {ctxe}")
+            rows = get_today_messages()
+            today_brief = "\n".join(f"[{r['msg_time']}] {r['sender_name']}: {r['text']}" for r in rows[-20:])
+            prompt = (
+                "Siz Bilol ismli shaxsiy o'zbek tilidagi AI yordamchisiz. Foydalanuvchiga 'aka' deb hurmat bilan, "
+                "aniq va foydali javob bering. Agar bazadan statistika so'ralsa, FAQAT quyidagi real ma'lumotlarga tayaning.\n\n"
+                f"Bugungi Telegram xabarlari:\n{today_brief or 'Hozircha xabar yoq'}\n\n"
+                + (f"Yuklangan fayl ({uploaded_path.name if uploaded_path else 'fayl'} — o'zgartirmasdan o'qish uchun):\n{uploaded_text[:10000]}\n\n" if uploaded_text else "")
+                + (f"TAF-TYUTOR jonli baza va qo'shimcha ma'lumotlar:\n{extra_ctx[:12000]}\n\n" if extra_ctx else "")
+                + f"Foydalanuvchi buyrug'i: {user_text}"
+            )
+            reply = ai_text(prompt)
+
         voice_id = body.get("voice_id", "")
         el_key = body.get("elevenlabs_key", "")
-        audio_b64, tts_src, tts_err = synthesize_web_audio_b64(reply, voice_id=voice_id, api_key=el_key)
-        resp = json.dumps({"reply": reply, "audio_b64": audio_b64, "tts_source": tts_src, "tts_error": tts_err}, ensure_ascii=False).encode("utf-8")
+        audio_b64, tts_src, tts_err = synthesize_web_audio_b64(reply[:900], voice_id=voice_id, api_key=el_key)
+        resp = json.dumps({
+            "reply": reply,
+            "audio_b64": audio_b64,
+            "tts_source": tts_src,
+            "tts_error": tts_err,
+            "photos": photos_out,
+            "files": files_out,
+        }, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self._send_cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
