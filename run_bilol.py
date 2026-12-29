@@ -1072,7 +1072,8 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
         web_file = base_dir / "bilol_web.html"
         if not web_file.exists():
             web_file = base_dir / "index.html"
-        if self.path in ("/", "/index.html") and web_file.exists():
+        clean_path = self.path.split("?", 1)[0]
+        if clean_path in ("/", "/index.html", "/Index.html") and web_file.exists():
             html_bytes = web_file.read_bytes()
             self.send_response(200)
             self._send_cors()
