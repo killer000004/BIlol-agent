@@ -803,7 +803,7 @@ async def on_owner_chat(event):
             return
 
     extra_ctx = ""
-    need_ctx_kw = ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "exzel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo", "http", "tyutor", "taf", "iqtisodiyot", "baza", "malumot", "ma'lumot", "qancha", "nechta", "soni", "statistika", "royxat", "ro'yxat", "oquvchi", "o'quvchi", "veb", "rasm", "rasmi", "rasmini", "rasmlar", "foto", "surat", "3x4", "obyektivka", "shartnoma", "shartnomasi", "shartnomasini", "kontrakt", "jshshr", "jshr", "pinfl", "solishtir", "taqqosla", "tekshir", "farqi", "tahlil", "namuna"]
+    need_ctx_kw = ["fayl", "sayt", "hujjat", "tayyorla", "pdf", "word", "excel", "exzel", "jadval", "davomat", "guruh", "talaba", "para", "dars", "etaj", "yechim", "muammo", "http", "tyutor", "taf", "iqtisodiyot", "baza", "malumot", "ma'lumot", "qancha", "nechta", "soni", "statistika", "royxat", "ro'yxat", "oquvchi", "o'quvchi", "veb", "rasm", "rasmi", "rasmini", "rasmlar", "rasim", "rasimi", "rasimini", "rasimni", "foto", "surat", "3x4", "obyektivka", "shartnoma", "shartnomasi", "shartnomasini", "kontrakt", "jshshr", "jshr", "pinfl", "solishtir", "taqqosla", "tekshir", "farqi", "tahlil", "namuna"]
     if owner_file_text or any(w in user_msg.lower() for w in need_ctx_kw):
         extra_ctx = await collect_all_context(user_msg + (" " + owner_file_name if owner_file_name else ""))
 
@@ -911,7 +911,7 @@ Foydalanuvchi xabari: {user_msg}
             return
 
     # Agar foydalanuvchi talaba rasmini so'rasa, bazadan haqiqiy rasmni yuklab Telegram'ga yuborish
-    if any(w in user_msg.lower() for w in ["rasm", "foto", "surat", "3x4", "obyektivka"]) and act != "create_file":
+    if any(w in user_msg.lower() for w in ["rasm", "rasim", "foto", "surat", "3x4", "obyektivka"]) and act != "create_file":
         plan_targets = [int(t) for t in (plan.get("target_ids") or []) if str(t).lstrip("-").isdigit()]
         send_to_ids = plan_targets if (act == "send_message" and plan_targets) else [OWNER_ID]
         try:
@@ -1267,7 +1267,7 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
                 reply = f"⚠️ Solishtirishda xatolik: {pe}"
 
         # 3) TALABA RASMINI QIDIRISH
-        elif any(w in ulow for w in ["rasm", "foto", "surat", "3x4", "obyektivka"]):
+        elif any(w in ulow for w in ["rasm", "rasim", "foto", "surat", "3x4", "obyektivka"]):
             try:
                 matches = _run_coro(find_taf_student_photos(user_text, max_results=6))
                 if matches:
