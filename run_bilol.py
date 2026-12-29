@@ -1,6 +1,7 @@
 import asyncio
 import datetime
 import json
+import time
 import os
 import pathlib
 import sqlite3
@@ -424,7 +425,8 @@ async def text_to_voice_file(text: str, out_path: pathlib.Path) -> pathlib.Path 
         return None
     out_path.parent.mkdir(parents=True, exist_ok=True)
     # 1) Agar ElevenLabs kalit va ovoz kodi bo'lsa, birinchi shundan (Bilolning o'z ovozi)
-    if ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID:
+    global _EL_DISABLED_UNTIL
+    if ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID and time.time() >= _EL_DISABLED_UNTIL:
         try:
             mp3_bytes = await asyncio.to_thread(
                 elevenlabs_tts_bytes, clean[:1200], ELEVENLABS_VOICE_ID, ELEVENLABS_API_KEY
@@ -433,6 +435,8 @@ async def text_to_voice_file(text: str, out_path: pathlib.Path) -> pathlib.Path 
                 out_path.write_bytes(mp3_bytes)
                 return out_path
         except Exception as el_exc:
+            if "401" in str(el_exc) or "402" in str(el_exc):
+                _EL_DISABLED_UNTIL = time.time() + 21600
             print(f"⚠️ ElevenLabs TTS fallback -> EdgeTTS: {el_exc}")
     # 2) Zaxira: Edge TTS (uz-UZ-SardorNeural)
     if edge_tts is None:
@@ -1186,7 +1190,7 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
                 tr_resp = ai_client.models.generate_content(
                     model=GEMINI_MODEL,
                     contents=[
-                        "Ushbu qisqa ovoz yozuvida nima deyilgan? Faqat aytilgan gapning aniq matnini yozing (agar shovqin yoki hech narsa deyilmagan bo'lsa bo'sh qoldiring).",
+                        "Faqat aytilgan o'zbekcha gapning qisqa matnini yozing. Shovqin yoki jimlik bo'lsa hech narsa yozmang.",
                         types.Part.from_bytes(data=wav_bytes, mime_type="audio/wav"),
                     ],
                 )
@@ -1234,7 +1238,10 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
                 else:
                     reply = ai_text(f"{ctx_prompt}\n\nSavol: {cleaned}")
 
-            audio_out, tts_src, tts_err = synthesize_web_audio_b64(reply[:700])
+            if awaiting_next and body.get("skip_ack_audio"):
+                audio_out, tts_src, tts_err = "", "local_cache", ""
+            else:
+                audio_out, tts_src, tts_err = synthesize_web_audio_b64(reply[:700])
             resp = json.dumps({
                 "triggered": True,
                 "heard": heard,
@@ -1478,7 +1485,9 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
 
 
 
-ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "sk_de7a313b5dfc2791b12cd6d3fb348c2f79cbecf1e6c5547e").strip()
+ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "").strip()
+_EL_DISABLED_UNTIL = 0.0
+_TTS_CACHE: dict[str, tuple[str, str]] = {}
 ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "agoC45V78njTIxYzwmSb").strip()
 
 def elevenlabs_clone_voice(audio_bytes: bytes, filename: str, api_key: str) -> str:
@@ -1537,41 +1546,62 @@ def elevenlabs_tts_bytes(text: str, voice_id: str, api_key: str) -> bytes:
 def synthesize_web_audio_b64(text: str, voice_id: str = "", api_key: str = "") -> tuple:
     import base64 as _b64
     import tempfile
+    global _EL_DISABLED_UNTIL
+    clean = re.sub(r"[*_`#]", "", text or "").strip()[:1200]
+    if not clean:
+        return "", "none", ""
+    cache_key = clean.lower()
+    if cache_key in _TTS_CACHE:
+        cached_b64, cached_src = _TTS_CACHE[cache_key]
+        return cached_b64, f"{cached_src}_cache", ""
     key = (api_key or ELEVENLABS_API_KEY).strip()
     vid = (voice_id or ELEVENLABS_VOICE_ID).strip()
     el_err = ""
-    if key and vid:
+    if key and vid and (api_key or time.time() >= _EL_DISABLED_UNTIL):
         try:
-            mp3 = elevenlabs_tts_bytes(text, vid, key)
+            mp3 = elevenlabs_tts_bytes(clean, vid, key)
             if mp3:
-                return _b64.b64encode(mp3).decode("ascii"), "elevenlabs", ""
+                b64_out = _b64.b64encode(mp3).decode("ascii")
+                if len(clean) <= 120:
+                    if len(_TTS_CACHE) > 60:
+                        _TTS_CACHE.clear()
+                    _TTS_CACHE[cache_key] = (b64_out, "elevenlabs")
+                return b64_out, "elevenlabs", ""
         except urllib.error.HTTPError as he:
-            el_err = f"ElevenLabs ({he.code}): {he.read().decode('utf-8', errors='ignore')[:180]}"
-            print("ElevenLabs TTS xato:", el_err)
+            body_err = he.read().decode("utf-8", errors="ignore")[:180]
+            el_err = f"ElevenLabs ({he.code}): {body_err}"
+            if he.code in (401, 402) and not api_key:
+                _EL_DISABLED_UNTIL = time.time() + 21600
+                print("ElevenLabs 6 soatga o'chirildi (401/402) -> EdgeTTS:", el_err)
+            else:
+                print("ElevenLabs TTS xato:", el_err)
         except Exception as e:
             el_err = str(e)
             print("ElevenLabs TTS xato:", e)
-    # Fallback: Edge TTS natural Uzbek voice (uz-UZ-SardorNeural)
+    # Tezkor zaxira: Edge TTS natural Uzbek voice (uz-UZ-SardorNeural)
     if edge_tts is not None:
         try:
-            clean = re.sub(r"[*_`#]", "", text or "").strip()[:1200]
-            if clean:
-                tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp3")
-                tmp_path = tmp.name
-                tmp.close()
-                async def _run_edge():
-                    comm = edge_tts.Communicate(clean, "uz-UZ-SardorNeural")
-                    await comm.save(tmp_path)
-                asyncio.run(_run_edge())
-                if os.path.exists(tmp_path):
-                    with open(tmp_path, "rb") as af:
-                        data = af.read()
-                    try:
-                        os.remove(tmp_path)
-                    except Exception:
-                        pass
-                    if data:
-                        return _b64.b64encode(data).decode("ascii"), "edge_tts", el_err
+            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp3")
+            tmp_path = tmp.name
+            tmp.close()
+            async def _run_edge():
+                comm = edge_tts.Communicate(clean, "uz-UZ-SardorNeural")
+                await comm.save(tmp_path)
+            asyncio.run(_run_edge())
+            if os.path.exists(tmp_path):
+                with open(tmp_path, "rb") as af:
+                    data = af.read()
+                try:
+                    os.remove(tmp_path)
+                except Exception:
+                    pass
+                if data:
+                    b64_out = _b64.b64encode(data).decode("ascii")
+                    if len(clean) <= 120:
+                        if len(_TTS_CACHE) > 60:
+                            _TTS_CACHE.clear()
+                        _TTS_CACHE[cache_key] = (b64_out, "edge_tts")
+                    return b64_out, "edge_tts", el_err
         except Exception as e:
             print("Web EdgeTTS xato:", e)
     return "", "none", el_err
