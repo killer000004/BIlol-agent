@@ -75,7 +75,9 @@ LOCAL_DATA_DIRS = os.getenv("LOCAL_DATA_DIRS", "")
 WEBSITE_URLS = os.getenv("WEBSITE_URLS", "")
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "")
+import hmac
 VOICE_SECRET = os.getenv("BILOL_VOICE_SECRET", "bilol_maxfiy_kalit_123")
+OWNER_WEB_PIN = os.getenv("OWNER_WEB_PIN", "").strip()
 VOICE_PORT = int(os.getenv("PORT", os.getenv("BILOL_VOICE_PORT", "8000")))
 
 WORK_DIR = pathlib.Path("agent_workspace")
@@ -1058,7 +1060,7 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
     def _send_cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Owner-Pin")
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -1144,6 +1146,18 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
             self.wfile.write(resp)
             return
 
+        if self.path == "/verify-owner":
+            pin_hdr = (self.headers.get("X-Owner-Pin") or "").strip()
+            ok = bool(OWNER_WEB_PIN and pin_hdr and hmac.compare_digest(pin_hdr, OWNER_WEB_PIN))
+            resp = json.dumps({"ok": ok, "configured": bool(OWNER_WEB_PIN)}).encode("utf-8")
+            self.send_response(200 if ok else 403)
+            self._send_cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
         if self.path != "/ask":
             self.send_response(404)
             self._send_cors()
@@ -1164,8 +1178,55 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
         filename = pathlib.Path(body.get("filename") or "fayl.xlsx").name
         ulow = user_text.lower()
 
+        pin_hdr = (self.headers.get("X-Owner-Pin") or "").strip()
+        is_owner = bool(OWNER_WEB_PIN and pin_hdr and hmac.compare_digest(pin_hdr, OWNER_WEB_PIN))
+
         def _run_coro(coro):
             return asyncio.run(coro)
+
+        # Mehmon (owner emas) uchun bazadagi ma'lumotlarni qat'iy yopamiz, boshqa savollarga javob beraveramiz
+        if not is_owner:
+            private_kw = [
+                "shartnoma", "kontrakt", "jshshr", "jshr", "pinfl",
+                "rasm", "rasim", "foto", "surat", "3x4", "obyektivka",
+                "talaba", "oquvchi", "o'quvchi", "baza", "taf-tyutor", "tyutor",
+                "qarz", "qarzdor", "to'lov", "tolov", "to'lamagan", "tolamagan",
+                "ijara", "yotoqxona", "ttj", "yetim", "ijtimoiy", "guruh",
+                "kimlar yozdi", "xabar", "topshiriq", "solishtir", "taqqosla",
+                "ro'yxat", "royxat", "nechta talaba", "qancha talaba",
+                "excel", "exzel", "ga yubor", "ga quyidagini", "rahbarlarga",
+            ]
+            if file_b64 or any(w in ulow for w in private_kw) or bool(re.search(r"\b\d{14}\b", user_text)):
+                reply = (
+                    "Kechirasiz, bazadagi shaxsiy ma'lumotlar, talaba rasmlari, shartnomalar va xabarlarni "
+                    "faqat egasi (admin) ko'ra oladi. Boshqa istalgan umumiy savolingizga bajonidil javob beraman!"
+                )
+            else:
+                guest_prompt = (
+                    "Siz Bilol ismli o'zbek tilidagi AI yordamchisiz. Hozir foydalanuvchi bilan mehmon rejimida gaplashyapsiz. "
+                    "Sizda hech qanday shaxsiy baza, talabalar ro'yxati, Telegram xabarlari yoki shartnomalarga ruxsat YO'Q. "
+                    "Foydalanuvchining umumiy savoliga aniq, muloyim va foydali javob bering.\n\n"
+                    f"Savol: {user_text}"
+                )
+                reply = ai_text(guest_prompt)
+            voice_id = body.get("voice_id", "")
+            el_key = body.get("elevenlabs_key", "")
+            audio_b64, tts_src, tts_err = synthesize_web_audio_b64(reply[:900], voice_id=voice_id, api_key=el_key)
+            resp = json.dumps({
+                "reply": reply,
+                "audio_b64": audio_b64,
+                "tts_source": tts_src,
+                "tts_error": tts_err,
+                "photos": [],
+                "files": [],
+            }, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self._send_cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
 
         uploaded_path = None
         uploaded_text = ""
