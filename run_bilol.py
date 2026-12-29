@@ -378,6 +378,37 @@ def ai_json(prompt: str) -> Dict[str, Any]:
     return json.loads(resp.text)
 
 
+def tashkent_now():
+    from datetime import datetime, timezone, timedelta
+    return datetime.now(timezone(timedelta(hours=5)))
+
+
+def ai_text_fast(prompt: str) -> str:
+    """Tezkor ovozli/oddiy javoblar uchun (fikrlashsiz, 0.5-1.5 soniya)."""
+    try:
+        resp = ai_client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+        txt = (resp.text or "").strip()
+        if txt:
+            return txt
+    except Exception as exc:
+        print(f"⚠️ Gemini fast xato -> NVIDIA fallback: {exc}")
+    if nvidia_client is not None:
+        try:
+            ans = _nvidia_chat_completion(prompt, enable_thinking=False)
+            if ans:
+                return ans
+        except Exception as exc:
+            print(f"⚠️ NVIDIA fast xato: {exc}")
+    if OPENROUTER_API_KEY:
+        try:
+            ans = _openrouter_chat_completion(prompt)
+            if ans:
+                return ans
+        except Exception:
+            pass
+    return "Hozir javob olishda qisqa xatolik bo'ldi, aka."
+
+
 def ai_text(prompt: str) -> str:
     if nvidia_client is not None:
         try:
@@ -1220,23 +1251,31 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
                 return
 
             cleaned = re.sub(r"(?i)\b(biloljon|bilol|bilal|bilo|belol|билол|било|билал)\b", "", heard).strip(" ,.!?")
+            clow = cleaned.lower()
+            now_uz = tashkent_now()
             awaiting_next = False
             if not cleaned or is_check:
                 reply = "Eshityapman, aka! Nima xizmat?"
                 awaiting_next = True
+            elif any(k in clow for k in ["soat", "vaqt", "нечи", "неча", "соат", "вақт", "время"]):
+                reply = f"Hozir soat {now_uz.strftime('%H:%M')}, aka."
+            elif any(k in clow for k in ["sana", "nechanchi", "bugun qaysi", "сана", "бугун", "число", "день недели"]):
+                days_uz = ["dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba", "yakshanba"]
+                reply = f"Bugun {now_uz.strftime('%d.%m.%Y')}, {days_uz[now_uz.weekday()]}, aka."
             else:
                 ctx_prompt = (
-                    "Siz Bilol ismli o'zbek tilidagi shaxsiy ovozli yordamchisiz. "
-                    "Qisqa, aniq va tabiiy gapirib javob bering (ko'pi bilan 2-3 jumla)."
+                    f"Siz Bilol ismli o'zbek tilidagi shaxsiy ovozli yordamchisiz. "
+                    f"Hozirgi O'zbekiston vaqti: {now_uz.strftime('%d.%m.%Y %H:%M')}. "
+                    f"Juda qisqa, tez va tabiiy gapirib javob bering (ko'pi bilan 1-2 jumla, kirish so'zlarsiz)."
                 )
                 if not is_owner:
                     priv_kw = ["shartnoma", "kontrakt", "jshshr", "pinfl", "rasm", "rasim", "talaba", "baza", "qarzdor", "ijara", "xabar", "topshiriq"]
                     if any(k in hlow for k in priv_kw):
                         reply = "Kechirasiz, bazadagi ma'lumotlarni faqat admin PIN bilan ko'rish mumkin."
                     else:
-                        reply = ai_text(f"{ctx_prompt}\n\nSavol: {cleaned}")
+                        reply = ai_text_fast(f"{ctx_prompt}\n\nSavol: {cleaned}")
                 else:
-                    reply = ai_text(f"{ctx_prompt}\n\nSavol: {cleaned}")
+                    reply = ai_text_fast(f"{ctx_prompt}\n\nSavol: {cleaned}")
 
             if awaiting_next and body.get("skip_ack_audio"):
                 audio_out, tts_src, tts_err = "", "local_cache", ""
