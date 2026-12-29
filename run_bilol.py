@@ -21,6 +21,10 @@ try:
     import edge_tts
 except ImportError:
     edge_tts = None
+try:
+    from openai import OpenAI
+except ImportError:
+    OpenAI = None
 
 from generators import build_payment_comparison_report, generate_docx, generate_pdf, generate_xlsx
 from knowledge import (
@@ -60,6 +64,13 @@ FRIEND_IDS = {
 
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "").strip()
+NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b").strip()
+NVIDIA_BASE_URL = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1").strip()
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip()
+OPENROUTER_SITE_URL = os.getenv("OPENROUTER_SITE_URL", "https://bilol-agent.onrender.com").strip()
+OPENROUTER_SITE_NAME = os.getenv("OPENROUTER_SITE_NAME", "Bilol AI Agent").strip()
 LOCAL_DATA_DIRS = os.getenv("LOCAL_DATA_DIRS", "")
 WEBSITE_URLS = os.getenv("WEBSITE_URLS", "")
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
@@ -75,6 +86,11 @@ DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
 ai_client = genai.Client(api_key=GEMINI_API_KEY)
+nvidia_client = (
+    OpenAI(base_url=NVIDIA_BASE_URL, api_key=NVIDIA_API_KEY)
+    if (OpenAI is not None and NVIDIA_API_KEY)
+    else None
+)
 user_client = TelegramClient(StringSession(TG_STRING_SESSION), API_ID, API_HASH) if TG_STRING_SESSION else TelegramClient(SESSION_NAME, API_ID, API_HASH)
 bot_client = TelegramClient("bot_session", API_ID, API_HASH)
 
@@ -272,7 +288,85 @@ def contacts_summary_text() -> str:
     return "\n".join(lines) if lines else "Kontaktlar ro'yxati bo'sh" 
 
 
+def _nvidia_chat_completion(prompt: str, enable_thinking: bool = True) -> str:
+    """NVIDIA NIM (nemotron-3-ultra-550b-a55b) streaming so'rov — faqat yakuniy javob matnini qaytaradi."""
+    completion = nvidia_client.chat.completions.create(
+        model=NVIDIA_MODEL,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=1,
+        top_p=0.95,
+        max_tokens=16384,
+        extra_body={"chat_template_kwargs": {"enable_thinking": enable_thinking}},
+        stream=True,
+    )
+    out_parts = []
+    for chunk in completion:
+        if not chunk.choices:
+            continue
+        delta = chunk.choices[0].delta
+        # reasoning_content (ichki o'ylash) foydalanuvchiga chiqmasligi uchun faqat content olinadi
+        content = getattr(delta, "content", None)
+        if content is not None:
+            out_parts.append(content)
+    return "".join(out_parts).strip()
+
+
+def _extract_json_obj(raw_text: str) -> Dict[str, Any]:
+    txt = (raw_text or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.I)
+        txt = re.sub(r"\s*```$", "", txt)
+    try:
+        return json.loads(txt)
+    except Exception:
+        m = re.search(r"\{.*\}", txt, re.S)
+        if m:
+            return json.loads(m.group(0))
+        raise
+
+
+def _openrouter_chat_completion(prompt: str) -> str:
+    """OpenRouter API (openrouter/free) orqali so'rov yuboradi."""
+    with httpx.Client(timeout=45.0) as client:
+        r = client.post(
+            "https://openrouter.ai/api/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+                "HTTP-Referer": OPENROUTER_SITE_URL,
+                "X-Title": OPENROUTER_SITE_NAME,
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": OPENROUTER_MODEL,
+                "messages": [{"role": "user", "content": prompt}],
+            },
+        )
+        r.raise_for_status()
+        data = r.json()
+        choices = data.get("choices") or []
+        if not choices:
+            return ""
+        return str((choices[0].get("message") or {}).get("content") or "").strip()
+
+
 def ai_json(prompt: str) -> Dict[str, Any]:
+    if nvidia_client is not None:
+        try:
+            raw = _nvidia_chat_completion(
+                prompt + "\n\nMUHIM: Faqat toza JSON ob'ekt qaytaring, qo'shimcha matn yozmang.",
+                enable_thinking=True,
+            )
+            return _extract_json_obj(raw)
+        except Exception as exc:
+            print(f"⚠️ NVIDIA Nemotron JSON xato -> keyingi AI sinab ko'riladi: {exc}")
+    if OPENROUTER_API_KEY:
+        try:
+            raw = _openrouter_chat_completion(
+                prompt + "\n\nMUHIM: Faqat toza JSON ob'ekt qaytaring, qo'shimcha matn yozmang."
+            )
+            return _extract_json_obj(raw)
+        except Exception as exc:
+            print(f"⚠️ OpenRouter JSON xato -> Gemini zaxira ishlatiladi: {exc}")
     resp = ai_client.models.generate_content(
         model=GEMINI_MODEL,
         contents=prompt,
@@ -282,6 +376,20 @@ def ai_json(prompt: str) -> Dict[str, Any]:
 
 
 def ai_text(prompt: str) -> str:
+    if nvidia_client is not None:
+        try:
+            ans = _nvidia_chat_completion(prompt, enable_thinking=True)
+            if ans:
+                return ans
+        except Exception as exc:
+            print(f"⚠️ NVIDIA Nemotron xato -> keyingi AI sinab ko'riladi: {exc}")
+    if OPENROUTER_API_KEY:
+        try:
+            ans = _openrouter_chat_completion(prompt)
+            if ans:
+                return ans
+        except Exception as exc:
+            print(f"⚠️ OpenRouter xato -> Gemini zaxira ishlatiladi: {exc}")
     resp = ai_client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
     return resp.text.strip()
 
@@ -1183,6 +1291,13 @@ def start_voice_server():
 
 async def main():
     init_db()
+    active_ai = []
+    if nvidia_client is not None:
+        active_ai.append(f"NVIDIA ({NVIDIA_MODEL})")
+    if OPENROUTER_API_KEY:
+        active_ai.append(f"OpenRouter ({OPENROUTER_MODEL})")
+    active_ai.append(f"Gemini ({GEMINI_MODEL})")
+    print("🧠 AI zanjiri: " + " -> ".join(active_ai))
     threading.Thread(target=start_voice_server, daemon=True).start()
     user_ok = False
     try:
