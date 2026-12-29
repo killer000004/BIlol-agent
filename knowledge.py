@@ -425,7 +425,8 @@ def _normalize_photo_url(src: str) -> str:
 
 
 async def find_taf_student_photos(query: str, max_results: int = 5):
-    """So'rov bo'yicha TAF-TYUTOR bazasidan mos talabalarning (ism, guruh, rasm_url) ro'yxatini qaytaradi."""
+    """So'rov bo'yicha TAF-TYUTOR bazasidan ANIQ mos talaba(lar)ning (ism, guruh, rasm_url) ro'yxatini qaytaradi.
+    F.I.SH yozilganda tasodifiy/qisman variantlarni emas, faqat aniq mos talabani qaytaradi."""
     cache = await _load_taf_sheets_live()
     headers = cache.get("headers") or []
     rows = cache.get("students") or []
@@ -434,35 +435,140 @@ async def find_taf_student_photos(query: str, max_results: int = 5):
     rasm_col = next((i for i, h in enumerate(headers) if "rasm" in h.lower() or "photo" in h.lower()), None)
     name_col = next((i for i, h in enumerate(headers) if "ism" in h.lower() or "familiya" in h.lower()), 1)
     grp_col = next((i for i, h in enumerate(headers) if "guruh" in h.lower() or "yo'nalish" in h.lower()), None)
+    pin_col = next((i for i, h in enumerate(headers) if "jshsh" in h.lower() or "pinfl" in h.lower()), 2)
     if rasm_col is None:
         return []
 
     stop_words = {
-        "rasm", "rasmi", "rasmini", "rasmlari", "rasmlarini", "foto", "fotosi", "surat", "surati",
-        "3x4", "obyektivka", "menga", "ber", "bering", "yubor", "yuboring", "tashla", "tashlang",
-        "talaba", "talabaning", "talabalar", "top", "topib", "kerak", "kor", "ko'rsat", "korsat",
-        "chiqar", "chiqarib", "guruh", "va", "bilan", "uchun", "ham", "shu", "bu", "ning",
+        "rasm", "rasmi", "rasmini", "rasmni", "rasmlar", "rasmlari", "rasmlarini",
+        "rasim", "rasimi", "rasimini", "rasimni", "rasimlar", "rasimlari", "rasimlarini",
+        "foto", "fotosi", "fotoni", "fotosurat", "surat", "surati", "suratini", "suratni",
+        "3x4", "obyektivka", "menga", "manga", "men", "man", "bizga", "ber", "bering", "bergin",
+        "yubor", "yuboring", "yuborib", "jonat", "jonating", "jonatib",
+        "tashla", "tashlang", "tashlab", "tasha", "tashab", "tashaber", "tashabber", "tashavor",
+        "talaba", "talabaning", "talabalar", "talabani", "oquvchi", "o'quvchi",
+        "top", "topib", "kerak", "kor", "ko'rsat", "korsat", "chiqar", "chiqarib", "korsatib",
+        "guruh", "guruhi", "guruhidagi", "kurs", "yonalish", "yo'nalish",
+        "ism", "ismi", "ismini", "ismli", "familiya", "familya", "familiyasi", "familyasi",
+        "degan", "odam", "bola", "bolani", "qiz", "qizni", "shu", "shuni", "bu", "buni", "uni",
+        "ning", "va", "bilan", "uchun", "ham", "qaysi", "bormi", "iltimos", "tez", "hozir",
+        "qilib", "qayta", "faqat", "ozi", "ozini", "o'zi", "o'zini", "aniq", "konkret", "konkretni",
     }
-    q_norm = _norm_tok(query or "")
-    keywords = [_stem_uz(t) for t in re.split(r"[^a-z0-9-]+", q_norm) if len(t) >= 2 and t not in stop_words]
-    if not keywords:
+    raw_q = query or ""
+    q_norm = _norm_tok(raw_q)
+
+    # 1) Agar 14 xonali JSHSHR berilgan bo'lsa -> to'g'ridan-to'g'ri aniq moslik
+    m_pin = re.search(r"\b(\d{14})\b", raw_q)
+    if m_pin:
+        target_pin = m_pin.group(1)
+        for r in rows:
+            pin_val = re.sub(r"\D", "", r[pin_col] if pin_col < len(r) else "")
+            if pin_val == target_pin:
+                purl = _normalize_photo_url(r[rasm_col] if rasm_col < len(r) else "")
+                if purl:
+                    return [(r[name_col] if name_col < len(r) else "Talaba", r[grp_col] if grp_col is not None and grp_col < len(r) else "", purl)]
         return []
 
+    raw_tokens = [t for t in re.split(r"[^a-z0-9-]+", q_norm) if len(t) >= 2 and t not in stop_words]
+    # Guruh kodini alohida ajratib olamiz (masalan: eco23-01, iqt-22)
+    group_tokens = [t for t in raw_tokens if re.search(r"[a-z]", t) and re.search(r"\d", t)]
+    name_kw_pairs = []
+    for t in raw_tokens:
+        if t in group_tokens:
+            continue
+        st = _stem_uz(t)
+        if len(st) >= 2 and st not in stop_words:
+            name_kw_pairs.append((t, st))
+
+    # Guruh bo'yicha ro'yxat so'ralganda (ism yozilmasdan)
+    if group_tokens and not name_kw_pairs:
+        grp_matches = []
+        for r in rows:
+            purl = _normalize_photo_url(r[rasm_col] if rasm_col < len(r) else "")
+            if not purl:
+                continue
+            grp_norm = _norm_tok(r[grp_col] if grp_col is not None and grp_col < len(r) else "")
+            if all(gt in grp_norm for gt in group_tokens):
+                grp_matches.append((r[name_col] if name_col < len(r) else "Talaba", r[grp_col] if grp_col is not None and grp_col < len(r) else "", purl))
+        return grp_matches[:max_results]
+
+    if not name_kw_pairs:
+        return []
+
+    # 2) Faqat ISM/FAMILIYA ustuni bo'yicha qat'iy baholash (so'zma-so'z / so'z boshi bo'yicha)
     scored = []
     for r in rows:
         raw_photo = r[rasm_col] if rasm_col < len(r) else ""
         purl = _normalize_photo_url(raw_photo)
         if not purl:
             continue
-        hay = _norm_tok(" ".join(r[i] if i < len(r) else "" for i in range(len(r)) if i != rasm_col))
-        score = sum(1 for kw in keywords if kw in hay)
-        if score > 0:
-            name = r[name_col] if name_col < len(r) else "Talaba"
-            grp = r[grp_col] if grp_col is not None and grp_col < len(r) else ""
-            scored.append((score, name, grp, purl))
-    scored.sort(key=lambda x: (-x[0], x[1]))
-    return [(n, g, u) for _, n, g, u in scored[:max_results]]
+        name_raw = r[name_col] if name_col < len(r) else "Talaba"
+        grp_raw = r[grp_col] if grp_col is not None and grp_col < len(r) else ""
+        name_norm = _norm_tok(name_raw)
+        name_tokens = [tok for tok in re.split(r"[^a-z0-9]+", name_norm) if tok]
+        name_stems = [_stem_uz(tok) for tok in name_tokens]
+        grp_norm = _norm_tok(grp_raw)
 
+        # Agar guruh kodi ham yozilgan bo'lsa, uni majburiy tekshiramiz
+        if group_tokens and not all(gt in grp_norm for gt in group_tokens):
+            continue
+
+        matched_kw = 0
+        exact_hits = 0
+        prefix_hits = 0
+        used_idx = set()
+
+        for orig_t, stem_t in name_kw_pairs:
+            best_kind = 0  # 3=exact token, 2=exact stem, 1=prefix
+            best_j = -1
+            for j, (nt, ns) in enumerate(zip(name_tokens, name_stems)):
+                if j in used_idx:
+                    continue
+                if nt == orig_t:
+                    best_kind, best_j = 3, j
+                    break
+                if (ns == stem_t and len(stem_t) >= 3) or nt == stem_t:
+                    if best_kind < 2:
+                        best_kind, best_j = 2, j
+                elif len(stem_t) >= 3 and (nt.startswith(stem_t) or nt.startswith(orig_t)):
+                    if best_kind < 1:
+                        best_kind, best_j = 1, j
+            if best_kind > 0:
+                matched_kw += 1
+                used_idx.add(best_j)
+                if best_kind >= 2:
+                    exact_hits += 1
+                else:
+                    prefix_hits += 1
+
+        if matched_kw > 0:
+            # Ustuvorlik: nechta so'z mos -> nechta aniq so'z -> prefix -> to'liq moslik -> qisqaroq nom (aniqroq)
+            all_matched = 1 if matched_kw == len(name_kw_pairs) else 0
+            # (all_matched, matched_kw, exact_hits, prefix_hits, -len(name_tokens), name, grp, url)
+            scored.append((all_matched, matched_kw, exact_hits, prefix_hits, -len(name_tokens), name_raw, grp_raw, purl))
+
+    if not scored:
+        return []
+
+    scored.sort(key=lambda x: (-x[0], -x[1], -x[2], -x[3], -x[4], x[5]))
+
+    # 3) Aniq g'olib bo'lsa, faqat bitta (o'sha aniq talabani) qaytaramiz!
+    top = scored[0]
+    top_tier = top[:3]  # (all_matched, matched_kw, exact_hits)
+    # Agar barcha yozilgan ism/familiya so'zlari mos tushgan bo'lsa -> faqat eng yuqori darajadagi talaba(lar)
+    if top[0] == 1:
+        exact_ties = [item for item in scored if item[:3] == top_tier]
+        if len(exact_ties) == 1:
+            return [(exact_ties[0][5], exact_ties[0][6], exact_ties[0][7])]
+        # Agar bir nechta bir xil ism-familiyali talaba bo'lsa, faqat o'shalar (max_results gacha)
+        return [(it[5], it[6], it[7]) for it in exact_ties[:max_results]]
+
+    # Agar 2+ so'z yozilgan bo'lsa, eng ko'p so'z mos tushgan qatlamni olib qolamiz (tasodifiy 1 so'zli variantlarni chiqarmaymiz)
+    best_cnt = top[1]
+    tier_matches = [item for item in scored if item[1] == best_cnt and item[2] == top[2]]
+    if len(tier_matches) == 1:
+        return [(tier_matches[0][5], tier_matches[0][6], tier_matches[0][7])]
+    return [(it[5], it[6], it[7]) for it in tier_matches[:max_results]]
 
 # ===== UTAS ADMIN SHARTNOMA (2026-2027) INTEGRATSIYASI =====
 UTAS_API_BASE = os.getenv("UTAS_API_BASE", "https://api.admin.utas.uz/admin").rstrip("/")
