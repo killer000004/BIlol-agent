@@ -1261,7 +1261,63 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
             self.wfile.write(resp)
             return
 
+        if self.path == "/vision":
+            t0 = time.time()
+            import base64 as _b64
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            img_b64 = (body.get("image_b64") or "").strip()
+            mime_type = (body.get("mime_type") or "image/jpeg").strip()
+            question = (body.get("question") or "Bu rasmda nima bor? Qisqa va aniq o'zbek tilida tushuntiring.").strip()
+            want_audio = bool(body.get("want_audio", True))
+            if "," in img_b64 and img_b64.startswith("data:"):
+                header, img_b64 = img_b64.split(",", 1)
+                if "image/png" in header:
+                    mime_type = "image/png"
+                elif "image/webp" in header:
+                    mime_type = "image/webp"
+            if not img_b64:
+                resp = json.dumps({"reply": "Rasm yuborilmadi.", "audio_b64": "", "meta": {"model": GEMINI_MODEL, "latency_ms": 0}}, ensure_ascii=False).encode("utf-8")
+                self.send_response(400)
+                self._send_cors()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
+            try:
+                img_bytes = _b64.b64decode(img_b64)
+                vr = ai_client.models.generate_content(
+                    model=GEMINI_MODEL,
+                    contents=[
+                        f"Siz Bilol ismli o'zbek tilidagi yordamchisiz. Qisqa, aniq va foydali javob bering (2-4 jumla). Savol: {question}",
+                        types.Part.from_bytes(data=img_bytes, mime_type=mime_type),
+                    ],
+                )
+                reply = (vr.text or "").strip() or "Rasmni tahlil qilib bo'lmadi."
+            except Exception as ve:
+                reply = f"Rasmni tahlil qilishda xato: {str(ve)[:120]}"
+            audio_out, tts_src, tts_err = ("", "none", "")
+            if want_audio and reply:
+                audio_out, tts_src, tts_err = synthesize_web_audio_b64(reply[:700])
+            latency_ms = int((time.time() - t0) * 1000)
+            resp = json.dumps({
+                "reply": reply,
+                "audio_b64": audio_out,
+                "tts_source": tts_src,
+                "tts_error": tts_err,
+                "meta": {"model": GEMINI_MODEL, "latency_ms": latency_ms, "tts_source": tts_src},
+            }, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self._send_cors()
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            return
+
         if self.path == "/voice-wake":
+            t0_wake = time.time()
             if self.headers.get("Authorization", "") != f"Bearer {VOICE_SECRET}":
                 self.send_response(401)
                 self._send_cors()
@@ -1362,6 +1418,7 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
                 "audio_b64": audio_out,
                 "tts_source": tts_src,
                 "tts_error": tts_err,
+                "meta": {"model": GEMINI_MODEL, "latency_ms": int((time.time() - t0_wake) * 1000), "tts_source": tts_src},
             }, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self._send_cors()
