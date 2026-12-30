@@ -328,22 +328,29 @@ def _extract_json_obj(raw_text: str) -> Dict[str, Any]:
         raise
 
 
+_OPENROUTER_SKIP_REASONING = False
+
 def _openrouter_chat_completion(prompt: str) -> str:
-    """OpenRouter API (openrouter/free) orqali so'rov yuboradi."""
-    with httpx.Client(timeout=45.0) as client:
-        r = client.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-                "HTTP-Referer": OPENROUTER_SITE_URL,
-                "X-Title": OPENROUTER_SITE_NAME,
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": OPENROUTER_MODEL,
-                "messages": [{"role": "user", "content": prompt}],
-            },
-        )
+    """OpenRouter API (openrouter/free) orqali so'rov yuboradi (fikrlashsiz, tez)."""
+    global _OPENROUTER_SKIP_REASONING
+    payload: Dict[str, Any] = {
+        "model": OPENROUTER_MODEL,
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    if not _OPENROUTER_SKIP_REASONING:
+        payload["reasoning_effort"] = "none"
+    headers = {
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "HTTP-Referer": OPENROUTER_SITE_URL,
+        "X-Title": OPENROUTER_SITE_NAME,
+        "Content-Type": "application/json",
+    }
+    with httpx.Client(timeout=25.0) as client:
+        r = client.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=payload)
+        if r.status_code == 400 and "reasoning_effort" in payload:
+            _OPENROUTER_SKIP_REASONING = True
+            payload.pop("reasoning_effort", None)
+            r = client.post("https://openrouter.ai/api/v1/chat/completions", headers=headers, json=payload)
         r.raise_for_status()
         data = r.json()
         choices = data.get("choices") or []
@@ -381,6 +388,66 @@ def ai_json(prompt: str) -> Dict[str, Any]:
 def tashkent_now():
     from datetime import datetime, timezone, timedelta
     return datetime.now(timezone(timedelta(hours=5)))
+
+
+_MORNING_BRIEF_CACHE: dict[str, Any] = {"ts": 0.0, "text": ""}
+
+def fetch_morning_brief(include_news: bool = True) -> str:
+    """Toshkent ob-havosi (Open-Meteo) + 3 ta asosiy yangilik (RSS), 10 daqiqa keshlanadi."""
+    import xml.etree.ElementTree as ET
+    now_ts = time.time()
+    if include_news and _MORNING_BRIEF_CACHE["text"] and (now_ts - _MORNING_BRIEF_CACHE["ts"]) < 600:
+        return str(_MORNING_BRIEF_CACHE["text"])
+    now_uz = tashkent_now()
+    days_uz = ["dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba", "yakshanba"]
+    parts = [f"Bugun {now_uz.strftime('%d.%m.%Y')}, {days_uz[now_uz.weekday()]}, soat {now_uz.strftime('%H:%M')}."]
+    # 1) Bepul Open-Meteo ob-havo (Toshkent)
+    wmap = {
+        0: "ochiq havo", 1: "asosan ochiq", 2: "qisman bulutli", 3: "bulutli",
+        45: "tuman", 48: "tuman", 51: "yengil yomg'ir", 53: "yomg'ir", 61: "yomg'ir",
+        63: "kuchli yomg'ir", 71: "qor", 73: "qor", 80: "jala", 95: "momaqaldiroq",
+    }
+    try:
+        with httpx.Client(timeout=5.0) as client:
+            wr = client.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": 41.2995,
+                    "longitude": 69.2401,
+                    "current": "temperature_2m,weather_code,wind_speed_10m",
+                    "timezone": "Asia/Tashkent",
+                },
+            )
+            if wr.status_code == 200:
+                cur = (wr.json() or {}).get("current") or {}
+                temp = cur.get("temperature_2m")
+                code = int(cur.get("weather_code", -1))
+                desc = wmap.get(code, "")
+                if temp is not None:
+                    parts.append(f"Toshkentda {round(float(temp))} daraja{', ' + desc if desc else ''}.")
+    except Exception:
+        pass
+    # 2) Top 3 yangilik (Google News RSS)
+    if include_news:
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                nr = client.get("https://news.google.com/rss?hl=ru&gl=UZ&ceid=UZ:ru")
+                if nr.status_code == 200:
+                    root = ET.fromstring(nr.text)
+                    titles = []
+                    for item in root.findall("./channel/item")[:3]:
+                        t = (item.findtext("title") or "").split(" - ")[0].strip()
+                        if t:
+                            titles.append(t)
+                    if titles:
+                        parts.append("Asosiy yangiliklar: " + ". ".join(titles) + ".")
+        except Exception:
+            pass
+    brief = " ".join(parts)
+    if include_news:
+        _MORNING_BRIEF_CACHE["ts"] = now_ts
+        _MORNING_BRIEF_CACHE["text"] = brief
+    return brief
 
 
 def ai_text_fast(prompt: str) -> str:
@@ -1259,6 +1326,12 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
                 awaiting_next = True
             elif any(k in clow for k in ["soat", "vaqt", "нечи", "неча", "соат", "вақт", "время"]):
                 reply = f"Hozir soat {now_uz.strftime('%H:%M')}, aka."
+            elif any(k in clow for k in ["ertalabki", "bugun nima gap", "xulosa", "утрен", "сводк"]):
+                reply = fetch_morning_brief(include_news=True)
+            elif any(k in clow for k in ["ob-havo", "ob havo", "havo", "об-хаво", "погод"]):
+                reply = fetch_morning_brief(include_news=False)
+            elif any(k in clow for k in ["yangilik", "новости", "новост"]):
+                reply = fetch_morning_brief(include_news=True)
             elif any(k in clow for k in ["sana", "nechanchi", "bugun qaysi", "сана", "бугун", "число", "день недели"]):
                 days_uz = ["dushanba", "seshanba", "chorshanba", "payshanba", "juma", "shanba", "yakshanba"]
                 reply = f"Bugun {now_uz.strftime('%d.%m.%Y')}, {days_uz[now_uz.weekday()]}, aka."
