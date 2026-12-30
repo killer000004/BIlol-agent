@@ -450,29 +450,106 @@ def fetch_morning_brief(include_news: bool = True) -> str:
     return brief
 
 
-def ai_text_fast(prompt: str) -> str:
-    """Tezkor ovozli/oddiy javoblar uchun (fikrlashsiz, 0.5-1.5 soniya)."""
-    try:
-        resp = ai_client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
-        txt = (resp.text or "").strip()
-        if txt:
-            return txt
-    except Exception as exc:
-        print(f"⚠️ Gemini fast xato -> NVIDIA fallback: {exc}")
-    if nvidia_client is not None:
+# --- ultron_safety.py dan: API kalit, parol, PIN va tokenlarni yashirish ---
+_SECRET_PATTERNS = [
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|$)", re.S),
+    re.compile(r"\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}"),
+    re.compile(r"\bnvapi-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    re.compile(r"\b\d{8,10}:AA[A-Za-z0-9_-]{30,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    re.compile(r"(?i)(password|parol|pin|api[_\s-]?key|token|secret)\s*[:=]\s*['\"]?[^\s'\",;]{4,}"),
+]
+
+def redact_secrets(text: str) -> str:
+    """Log va tashqi AI so'rovlarida maxfiy kalitlarni [hidden] bilan berkitadi."""
+    s = str(text or "")
+    for pat in _SECRET_PATTERNS:
+        s = pat.sub("[hidden]", s)
+    for env_k in ("GEMINI_API_KEY", "NVIDIA_API_KEY", "OPENROUTER_API_KEY", "ELEVENLABS_API_KEY", "BILOL_VOICE_SECRET", "OWNER_WEB_PIN", "UTAS_PASSWORD"):
+        val = os.getenv(env_k, "")
+        if val and len(val) >= 4 and val in s:
+            s = s.replace(val, "[hidden]")
+    return s
+
+
+# --- O'zbek tili aniqlik va sinonim qoidalari (jahl vs asab va tabiiy nutq) ---
+UZBEK_LANGUAGE_RULES = (
+    "O'ZBEK TILI QOIDALARI: Faqat sof, tabiiy va grammatik to'g'ri o'zbek tilida javob bering. "
+    "Ruscha yoki inglizchadan so'zma-so'z tarjima (kalka) va buzuq so'zlar ('so'rovsiz', 'qurilmaizdagi', 'kodli jadvallig'ini') ishlatmang. "
+    "Sinonim so'zlarni kontekstga qarab aniq farqlang: "
+    "'jahl' — vaqtinchalik qattiq achchiqlanish/g'azablanish (masalan: jahlim chiqdi); "
+    "'asab' — ruhiy taranglik, charchoq yoki asabiylashish (masalan: asabim buzildi, asabiylashmang — buni 'jahl' bilan almashtirmang); "
+    "'g'azab' — juda kuchli, chuqur norozilik; "
+    "'xafa' — ko'ngli og'rish, ranjish; "
+    "'vaqt' — soat/muddat, 'payt' — lahza/fursat, 'zamon' — davr. "
+    "Qisqa, samimiy va tushunarli gapiring."
+)
+
+# --- PilotRules.quickest() dan: parallel tezkor AI poyga-routeri ---
+_FAST_ROUTE_ORDER = ["gemini", "nvidia", "openrouter"]
+_FAST_ROUTE_LOCK = threading.Lock()
+
+def _call_fast_provider(name: str, full_prompt: str) -> str:
+    if name == "gemini":
+        resp = ai_client.models.generate_content(model=GEMINI_MODEL, contents=full_prompt)
+        return (resp.text or "").strip()
+    if name == "nvidia" and nvidia_client is not None:
+        return (_nvidia_chat_completion(full_prompt, enable_thinking=False) or "").strip()
+    if name == "openrouter" and OPENROUTER_API_KEY:
+        return (_openrouter_chat_completion(full_prompt) or "").strip()
+    return ""
+
+def ai_text_fast(prompt: str, patience_sec: float = 1.8) -> str:
+    """Tezkor ovozli/oddiy javoblar uchun: poyga-router (PilotRules.quickest)."""
+    safe_prompt = redact_secrets(prompt)
+    if "O'ZBEK TILI QOIDALARI" not in safe_prompt:
+        full_prompt = f"{UZBEK_LANGUAGE_RULES}\n\n{safe_prompt}"
+    else:
+        full_prompt = safe_prompt
+
+    with _FAST_ROUTE_LOCK:
+        routes = [
+            r for r in _FAST_ROUTE_ORDER
+            if (r == "gemini") or (r == "nvidia" and nvidia_client is not None) or (r == "openrouter" and OPENROUTER_API_KEY)
+        ]
+    if not routes:
+        return "Hozir AI kalitlari sozlanmagan, aka."
+
+    import queue
+    q: "queue.Queue[tuple[str, str]]" = queue.Queue()
+    started = []
+    idx = 0
+
+    def _run_one(rname: str):
         try:
-            ans = _nvidia_chat_completion(prompt, enable_thinking=False)
-            if ans:
-                return ans
+            ans = _call_fast_provider(rname, full_prompt)
+            q.put((rname, ans))
         except Exception as exc:
-            print(f"⚠️ NVIDIA fast xato: {exc}")
-    if OPENROUTER_API_KEY:
+            print(f"⚠️ {rname} fast xato: {redact_secrets(str(exc))}")
+            q.put((rname, ""))
+
+    while idx < len(routes) or started:
+        if idx < len(routes):
+            rname = routes[idx]
+            idx += 1
+            started.append(rname)
+            threading.Thread(target=_run_one, args=(rname,), daemon=True).start()
         try:
-            ans = _openrouter_chat_completion(prompt)
-            if ans:
-                return ans
+            timeout = patience_sec if idx < len(routes) else 10.0
+            winner, text = q.get(timeout=timeout)
+            if winner in started:
+                started.remove(winner)
+            if text:
+                with _FAST_ROUTE_LOCK:
+                    if winner in _FAST_ROUTE_ORDER:
+                        _FAST_ROUTE_ORDER.remove(winner)
+                        _FAST_ROUTE_ORDER.insert(0, winner)
+                return text
         except Exception:
-            pass
+            if idx >= len(routes):
+                break
     return "Hozir javob olishda qisqa xatolik bo'ldi, aka."
 
 
@@ -1395,6 +1472,7 @@ class BilolVoiceHandler(BaseHTTPRequestHandler):
                 ctx_prompt = (
                     f"Siz Bilol ismli o'zbek tilidagi shaxsiy ovozli yordamchisiz. "
                     f"Hozirgi O'zbekiston vaqti: {now_uz.strftime('%d.%m.%Y %H:%M')}. "
+                    f"{UZBEK_LANGUAGE_RULES} "
                     f"Juda qisqa, tez va tabiiy gapirib javob bering (ko'pi bilan 1-2 jumla, kirish so'zlarsiz)."
                 )
                 if not is_owner:
