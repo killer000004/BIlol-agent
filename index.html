@@ -109,10 +109,6 @@
               <span id="avatarBadgeDot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
               <span id="avatarBadgeText">Tayyor — suhbatga shay</span>
             </span>
-            <button id="wakeToggleBtn" type="button" class="px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium text-white border border-white/15 flex items-center gap-1.5 transition" title="Doimiy tinglash rejimini yoqish">
-              <i data-lucide="ear" class="w-3.5 h-3.5 text-emerald-300"></i>
-              <span id="wakeToggleLabel">Doimiy tinglash: O'chiq</span>
-            </button>
           </div>
 
           <!-- Center Portrait -->
@@ -372,8 +368,36 @@
     let speechPulse = 0;
     let lastBoundaryTime = 0;
 
-    function setAvatarState(state, subtitleText) {
+    let avatarMood = 'idle'; // idle | listen | correct | error | laugh
+    function bilolDetectMood(text) {
+      const low = String(text || '').toLowerCase();
+      if (/(haha|xaxa|xa-xa|ha-ha|kul|tabrik|zo'r|zor|ajoyib|qoyil|super|ura|baxt|quvon|😂|😄|😁|🤣|🎉|🔥|💛|😊)/i.test(low)) {
+        return 'laugh';
+      }
+      if (/(noto'g'ri|notogri|xato|topilmadi|bilmayman|ulanib bo'lmadi|kechirasiz|afsus|uzr|muammo|ishlamayap|mumkin emas|error|failed|jahl|asab|g'azab|gazab|achchiq|xafa|ranji|❌|😡|😠)/i.test(low)) {
+        return 'error';
+      }
+      return 'correct';
+    }
+    window.bilolDetectMood = bilolDetectMood;
+
+    function setAvatarState(state, subtitleText, moodOverride) {
       avatarMode = state;
+      if (moodOverride) {
+        avatarMood = moodOverride;
+      } else if (state === 'listening') {
+        avatarMood = 'listen';
+      } else if (state === 'error') {
+        avatarMood = 'error';
+      } else if (state === 'laugh') {
+        avatarMood = 'laugh';
+      } else if (state === 'speaking' || state === 'correct') {
+        if (performance.now() < laughUntilMs) avatarMood = 'laugh';
+        else avatarMood = 'correct';
+      } else if (state === 'idle') {
+        avatarMood = 'idle';
+      }
+
       const ring = document.getElementById('avatarRing');
       const wave = document.getElementById('waveBox');
       const dot = document.getElementById('avatarBadgeDot');
@@ -382,24 +406,56 @@
 
       ring.classList.remove('ring-talking', 'ring-listening');
       wave.classList.remove('wave-active');
+      ring.style.borderColor = '';
+      ring.style.boxShadow = '';
 
-      if (state === 'speaking') {
+      if (avatarMood === 'laugh') {
         ring.classList.add('ring-talking');
         wave.classList.add('wave-active');
-        dot.className = 'w-2 h-2 rounded-full bg-indigo-400 pulse-dot';
-        badge.textContent = '3D Suhbat (Gapiryapman)...';
+        ring.style.borderColor = 'rgba(250, 204, 21, 0.85)';
+        ring.style.boxShadow = '0 0 34px rgba(250, 204, 21, 0.45)';
+        dot.className = 'w-2 h-2 rounded-full bg-yellow-400 pulse-dot';
+        badge.textContent = "Quvonch / His-hayajon 😄";
+      } else if (avatarMood === 'error') {
+        ring.style.borderColor = 'rgba(239, 68, 68, 0.85)';
+        ring.style.boxShadow = '0 0 34px rgba(239, 68, 68, 0.45)';
+        dot.className = 'w-2 h-2 rounded-full bg-red-500 pulse-dot';
+        badge.textContent = "Xato / Noto'g'ri holat";
+      } else if (avatarMood === 'correct' || state === 'speaking') {
+        ring.classList.add('ring-talking');
+        wave.classList.add('wave-active');
+        ring.style.borderColor = 'rgba(34, 197, 94, 0.85)';
+        ring.style.boxShadow = '0 0 34px rgba(34, 197, 94, 0.45)';
+        dot.className = 'w-2 h-2 rounded-full bg-emerald-400 pulse-dot';
+        badge.textContent = "To'g'ri muloqot (Gapiryapman)...";
       } else if (state === 'listening') {
         ring.classList.add('ring-listening');
         wave.classList.add('wave-active');
-        dot.className = 'w-2 h-2 rounded-full bg-emerald-400 pulse-dot';
+        ring.style.borderColor = 'rgba(56, 189, 248, 0.8)';
+        ring.style.boxShadow = '0 0 28px rgba(56, 189, 248, 0.35)';
+        dot.className = 'w-2 h-2 rounded-full bg-sky-400 pulse-dot';
         badge.textContent = 'Tinglayapman...';
       } else {
-        dot.className = 'w-2 h-2 rounded-full bg-emerald-400';
-        badge.textContent = wakeEnabled ? 'Doimiy tinglash faol' : 'Tayyor — suhbatga shay';
+        ring.style.borderColor = 'rgba(99, 102, 241, 0.55)';
+        dot.className = 'w-2 h-2 rounded-full bg-indigo-400';
+        badge.textContent = 'Tayyor — suhbatga shay';
       }
+
+      // Sync wave bars color
+      wave.querySelectorAll('.wave-bar').forEach((bar) => {
+        bar.style.backgroundColor =
+          avatarMood === 'laugh' ? '#facc15' :
+          avatarMood === 'error' ? '#ef4444' :
+          avatarMood === 'correct' ? '#22c55e' :
+          avatarMood === 'listen' ? '#38bdf8' : '';
+      });
 
       if (subtitleText) {
         sub.textContent = subtitleText.length > 180 ? subtitleText.slice(0, 177) + '...' : subtitleText;
+      }
+      if (typeof window.bilolSetOrbState === 'function') {
+        const map = { laugh: 'think', error: 'error', correct: 'speak', listen: 'listen', idle: 'idle' };
+        window.bilolSetOrbState(map[avatarMood] || 'idle');
       }
     }
 
@@ -438,10 +494,10 @@
 
     function triggerLaugh(durationMs = 2600) {
       laughUntilMs = performance.now() + durationMs;
-      setAvatarState('speaking', 'Haha! Doim xizmatdaman, aka! 😄');
+      setAvatarState('speaking', 'Haha! Doim xizmatdaman, aka! 😄', 'laugh');
       setTimeout(() => {
-        if (avatarMode === 'speaking' && performance.now() >= laughUntilMs - 50) {
-          setAvatarState('idle');
+        if (performance.now() >= laughUntilMs - 50) {
+          setAvatarState('idle', null, 'idle');
         }
       }, durationMs);
     }
@@ -451,286 +507,358 @@
       if (!faceCanvas) return;
       const fctx = faceCanvas.getContext('2d');
       const sheen = document.getElementById('avatarLightSheen');
+      const W = 512, H = 512, CX = 256, CY = 262;
+
+      const MOOD_RGB = {
+        idle:    [99, 102, 241],  // indigo-blue
+        listen:  [56, 189, 248],  // electric sky
+        correct: [34, 197, 94],   // emerald green (to'g'ri savol-javob & muloqot)
+        error:   [239, 68, 68],   // crimson red (noto'g'ri / xato)
+        laugh:   [250, 204, 21]   // golden yellow (kulgi / his-hayajon)
+      };
+
+      let curR = 99, curG = 102, curB = 241, moodMix = 0;
+      let nodes = [];
+      let edges = [];
+      let sparks = [];
+      let imgReady = false;
+
+      // Ambient floating neural dust around the hologram head
+      const dust = Array.from({ length: 70 }, () => ({
+        ang: Math.random() * Math.PI * 2,
+        rad: 175 + Math.random() * 68,
+        speed: (0.12 + Math.random() * 0.25) * (Math.random() > 0.5 ? 1 : -1),
+        size: 0.7 + Math.random() * 1.3,
+        phase: Math.random() * Math.PI * 2
+      }));
+
+      function buildNeuralFaceFromImage(img) {
+        const gw = 112, gh = 112;
+        const off = document.createElement('canvas');
+        off.width = gw;
+        off.height = gh;
+        const octx = off.getContext('2d');
+        octx.drawImage(img, 0, 0, img.naturalWidth, img.naturalHeight, 0, 0, gw, gh);
+        const data = octx.getImageData(0, 0, gw, gh).data;
+
+        const pts = [];
+        const edgeCandidates = [];
+
+        for (let y = 0; y < gh; y++) {
+          for (let x = 0; x < gw; x++) {
+            const idx = (y * gw + x) * 4;
+            const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+            const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+            // Oq fonni kesib tashlash (chekka yorug' va kam to'yingan piksellar)
+            const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
+            const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+            if (lum > 0.88 && sat < 0.09) continue;
+
+            const nx = (x / (gw - 1)) * 2 - 1;
+            const ny = (y / (gh - 1)) * 2 - 1;
+            if (nx * nx + ny * ny > 0.96) continue;
+
+            // Sobel/kontrast qirra kuchi (ko'z, qosh, burun, jingalak soch, tabassum aniq chiqadi)
+            let grad = 0;
+            if (x > 0 && x < gw - 1 && y > 0 && y < gh - 1) {
+              const iR = (y * gw + x + 1) * 4;
+              const iL = (y * gw + x - 1) * 4;
+              const iD = ((y + 1) * gw + x) * 4;
+              const iU = ((y - 1) * gw + x) * 4;
+              const lR = (0.299 * data[iR] + 0.587 * data[iR + 1] + 0.114 * data[iR + 2]) / 255;
+              const lL = (0.299 * data[iL] + 0.587 * data[iL + 1] + 0.114 * data[iL + 2]) / 255;
+              const lD = (0.299 * data[iD] + 0.587 * data[iD + 1] + 0.114 * data[iD + 2]) / 255;
+              const lU = (0.299 * data[iU] + 0.587 * data[iU + 1] + 0.114 * data[iU + 2]) / 255;
+              grad = Math.hypot(lR - lL, lD - lU);
+            }
+
+            // Juda mayda nuqta zichligi va yorqinligi
+            const detail = Math.min(1, (1 - lum) * 0.55 + grad * 2.4 + sat * 0.35);
+            if (lum > 0.90 && sat < 0.08) continue;
+
+            // 3D yuz chuqurligi
+            const d2 = nx * nx * 1.15 + (ny + 0.02) * (ny + 0.02) * 0.92;
+            let z = Math.sqrt(Math.max(0, 1 - Math.min(1, d2))) * 88;
+            // Burun ko'prigi oldinga
+            if (Math.abs(nx) < 0.11 && ny > -0.14 && ny < 0.20) {
+              z += 22 * (1 - Math.abs(nx) / 0.11);
+            }
+            // Ko'z chuqurligi
+            const eyeL = Math.hypot(nx + 0.23, ny + 0.04) < 0.11;
+            const eyeR = Math.hypot(nx - 0.23, ny + 0.04) < 0.11;
+            if (eyeL || eyeR) z -= 6;
+            const isMouth = Math.abs(nx) < 0.26 && ny > 0.16 && ny < 0.38;
+            const lowerLip = isMouth && ny > 0.26;
+            const isHair = ny < -0.22;
+
+            // Tabiiy inson yuzi rangini (soch, ko'z, teri, lab, kiyim) saqlash
+            const nr = Math.min(255, Math.round(r * 1.08 + 10));
+            const ng = Math.min(255, Math.round(g * 1.08 + 8));
+            const nb = Math.min(255, Math.round(b * 1.08 + 8));
+            const pt = {
+              x: nx * 214 + (Math.random() - 0.5) * 0.35,
+              y: ny * 214 + (Math.random() - 0.5) * 0.35,
+              z: z - 24,
+              r: nr,
+              g: ng,
+              b: nb,
+              bright: Math.min(1, 0.62 + detail * 0.38),
+              size: eyeL || eyeR ? 0.92 : isMouth ? 0.88 : isHair ? 0.78 : 0.72 + detail * 0.34,
+              isEdge: grad > 0.20,
+              isMouth,
+              lowerLip,
+              isEye: eyeL || eyeR,
+              phase: Math.random() * Math.PI * 2
+            };
+            const pIdx = pts.length;
+            pts.push(pt);
+            if (grad > 0.25 && (pIdx % 9 === 0)) {
+              edgeCandidates.push(pIdx);
+            }
+          }
+        }
+
+        // Neyro-tarmoq bog'lanish chiziqlari (Ultron synapse mesh)
+        const links = [];
+        const maxLinks = 260;
+        for (let i = 0; i < edgeCandidates.length && links.length < maxLinks; i++) {
+          const aIdx = edgeCandidates[i];
+          const a = pts[aIdx];
+          let connected = 0;
+          for (let j = i + 1; j < edgeCandidates.length && connected < 2; j++) {
+            const bIdx = edgeCandidates[j];
+            const b = pts[bIdx];
+            const d = Math.hypot(a.x - b.x, a.y - b.y);
+            if (d > 11 && d < 36) {
+              links.push([aIdx, bIdx]);
+              connected++;
+            }
+          }
+        }
+
+        // Chiziqlar bo'ylab yuradigan yorug' impulslar (neural signals)
+        const sigs = Array.from({ length: Math.min(48, links.length) }, (_, k) => ({
+          edgeIdx: (k * 7) % Math.max(1, links.length),
+          t: Math.random(),
+          speed: 0.45 + Math.random() * 0.75
+        }));
+
+        nodes = pts;
+        edges = links;
+        sparks = sigs;
+        imgReady = true;
+      }
 
       const baseImg = new Image();
-      let imgReady = false;
       baseImg.onload = () => {
-        imgReady = true;
-        drawFacialRig(performance.now());
+        try { buildNeuralFaceFromImage(baseImg); } catch (_) {}
       };
       baseImg.src = AVATAR_SRC;
 
       let mouthOpen = 0;
       let mouthWidth = 0;
-      let browRaise = 0;
-      let browAsym = 0;
       let smileVal = 0;
-      let blinkVal = 0;
-      let gazeX = 0, gazeY = 0, nextGazeAt = performance.now() + 1800;
-      let nextBlinkAt = performance.now() + 2400;
+      let browRaise = 0;
       let curRotY = 0, curRotX = 0, curRotZ = 0, curScale = 1, curShiftY = 0;
 
-      function sampleLiveVoice(now) {
-        if (bilolAnalyser && bilolFreqData && activeAudioEl && !activeAudioEl.paused && !activeAudioEl.ended) {
-          bilolAnalyser.getByteFrequencyData(bilolFreqData);
-          let low = 0, mid = 0, high = 0;
-          for (let i = 1; i < 8; i++) low += bilolFreqData[i];
-          for (let i = 8; i < 24; i++) mid += bilolFreqData[i];
-          for (let i = 24; i < 52; i++) high += bilolFreqData[i];
-          low /= 7 * 255;
-          mid /= 16 * 255;
-          high /= 28 * 255;
-          const energy = Math.min(1, (low * 0.55 + mid * 0.75 + high * 0.25) * 1.9);
-          liveAmp = energy > 0.045 ? energy : 0;
-          liveFormantWidth = Math.max(-0.8, Math.min(0.85, (high - low) * 2.1));
-          liveJawTilt = Math.max(-1, Math.min(1, mid - low));
-          return { open: liveAmp, width: liveFormantWidth, fromAudio: true };
-        }
-        // Fallback matn visema (agar SpeechSynthesis ishlatilsa)
-        if (!currentSpeechText) return { open: 0.4, width: 0.1, fromAudio: false };
-        const elapsedSec = Math.max(0, (now - speechStartMs) / 1000);
-        const charIdx = Math.floor(elapsedSec * 12.2) % currentSpeechText.length;
-        const ch = currentSpeechText[charIdx].toLowerCase();
-        if ('aoy'.includes(ch)) return { open: 0.88, width: ch === 'o' ? -0.45 : 0.2, fromAudio: false };
-        if ('ei'.includes(ch)) return { open: 0.48, width: 0.58, fromAudio: false };
-        if ('u'.includes(ch)) return { open: 0.52, width: -0.62, fromAudio: false };
-        if ('mbp'.includes(ch)) return { open: 0.03, width: -0.1, fromAudio: false };
-        if (' ,.!?\n'.includes(ch)) return { open: 0.05, width: 0.04, fromAudio: false };
-        return { open: 0.42, width: 0.12, fromAudio: false };
-      }
-
-      // Silliq teri cho'zish (qattiq to'rtburchak chiziqlarsiz, tabiiy elastik deformatsiya)
-      function drawSoftPatch(sx, sy, sw, sh, dx, dy, dw, dh, alpha) {
-        fctx.save();
-        fctx.globalAlpha = alpha;
-        fctx.beginPath();
-        fctx.ellipse(dx + dw * 0.5, dy + dh * 0.5, dw * 0.5, dh * 0.5, 0, 0, Math.PI * 2);
-        fctx.clip();
-        fctx.drawImage(baseImg, sx, sy, sw, sh, dx, dy, dw, dh);
-        fctx.restore();
-      }
-
       function drawFacialRig(now) {
-        if (!imgReady && !(baseImg.complete && baseImg.naturalWidth)) return;
-        fctx.clearRect(0, 0, 512, 512);
+        const t = now * 0.001;
+        // Holatga mos rangni silliq o'zgartirish
+        const targetRGB = MOOD_RGB[avatarMood] || MOOD_RGB.idle;
+        const targetMix = avatarMood === 'idle' ? 0 : avatarMood === 'listen' ? 0.28 : 0.72;
+        moodMix += (targetMix - moodMix) * 0.08;
+        curR += (targetRGB[0] - curR) * 0.08;
+        curG += (targetRGB[1] - curG) * 0.08;
+        curB += (targetRGB[2] - curB) * 0.08;
+        const rr = Math.round(curR), gg = Math.round(curG), bb = Math.round(curB);
 
-        // 0. Butun bosh va yelkaning tabiiy nafas olishi
-        const breatheY = curShiftY;
-        fctx.drawImage(baseImg, 0, 0, 512, 512, 0, breatheY, 512, 512);
+        // Chukur sci-fi neyro fon
+        const bgGrad = fctx.createRadialGradient(CX, CY - 14, 18, CX, CY, 260);
+        bgGrad.addColorStop(0, `rgba(${rr}, ${gg}, ${bb}, ${avatarMode === 'speaking' || avatarMood === 'laugh' ? 0.24 : 0.14})`);
+        bgGrad.addColorStop(0.58, 'rgba(6, 12, 28, 0.98)');
+        bgGrad.addColorStop(1, '#020617');
+        fctx.fillStyle = bgGrad;
+        fctx.fillRect(0, 0, W, H);
 
-        // 1. Yanoqlar va tabassum muskullari (yumshoq ellips lift + iliq qizarish)
-        if (smileVal > 0.03) {
-          const lift = -smileVal * 5.2;
-          drawSoftPatch(146, 248, 72, 60, 146, 248 + lift + breatheY, 72, 60, Math.min(0.8, smileVal * 0.85));
-          drawSoftPatch(294, 244, 72, 60, 294, 244 + lift + breatheY, 72, 60, Math.min(0.8, smileVal * 0.85));
-          const drawBlush = (cx, cy) => {
-            const g = fctx.createRadialGradient(cx, cy, 4, cx, cy, 38);
-            g.addColorStop(0, `rgba(232, 102, 92, ${(0.18 * smileVal).toFixed(3)})`);
-            g.addColorStop(1, 'rgba(232, 102, 92, 0)');
-            fctx.fillStyle = g;
-            fctx.beginPath();
-            fctx.arc(cx, cy, 38, 0, Math.PI * 2);
-            fctx.fill();
-          };
-          drawBlush(184, 276 + lift + breatheY);
-          drawBlush(326, 272 + lift + breatheY);
-        }
+        // Nozik aylana skaner halqasi
+        fctx.save();
+        fctx.strokeStyle = `rgba(${rr}, ${gg}, ${bb}, 0.16)`;
+        fctx.lineWidth = 1.2;
+        fctx.beginPath();
+        fctx.arc(CX, CY, 210, 0, Math.PI * 2);
+        fctx.stroke();
+        fctx.setLineDash([6, 14]);
+        fctx.beginPath();
+        fctx.arc(CX, CY, 226, t * 0.18, t * 0.18 + Math.PI * 2);
+        fctx.stroke();
+        fctx.restore();
 
-        // 2. Qosh va peshona mimikasi (assimetrik — real odamnikidek)
-        if (Math.abs(browRaise) > 0.015) {
-          const dyL = -(browRaise + browAsym * 0.25) * 8.0;
-          const dyR = -(browRaise - browAsym * 0.25) * 8.0;
-          drawSoftPatch(144, 184, 96, 40, 144, 184 + dyL + breatheY, 96, 40, 0.92);
-          drawSoftPatch(266, 178, 96, 40, 266, 178 + dyR + breatheY, 96, 40, 0.92);
-        }
+        if (!imgReady || !nodes.length) return;
 
-        // 3. Elastik og'iz bo'shlig'i, tabiiy tishlar, til va iyag harakati
-        const openPx = mouthOpen * 18.5;
-        const widePx = mouthWidth * 10.5 + smileVal * 7.5;
-        const my = breatheY;
-        if (openPx > 0.4 || Math.abs(widePx) > 1.0) {
-          const leftX = 215 - widePx * 0.52;
-          const rightX = 293 + widePx * 0.52;
-          const cornerLift = -smileVal * 5.0;
+        // 3D proyeksiya burchaklari
+        const ry = (curRotY * Math.PI) / 180 + Math.sin(t * 0.55) * 0.13;
+        const rx = (curRotX * Math.PI) / 180 + Math.cos(t * 0.4) * 0.05;
+        const cosY = Math.cos(ry), sinY = Math.sin(ry);
+        const cosX = Math.cos(rx), sinX = Math.sin(rx);
+        const fov = 560;
+        const isLaugh = now < laughUntilMs || avatarMood === 'laugh';
+        const isErr = avatarMood === 'error';
+        const glitchX = isErr && Math.sin(t * 28) > 0.68 ? (Math.random() - 0.5) * 14 : 0;
+        const blink = Math.sin(t * 0.72) > 0.975 ? 1 : 0;
+        const scanY = avatarMode === 'listening' || avatarMood === 'laugh' ? Math.sin(t * 2.2) * 175 : -999;
 
-          if (openPx > 0.7) {
-            fctx.save();
-            fctx.beginPath();
-            fctx.moveTo(leftX, 308 + cornerLift + my);
-            fctx.quadraticCurveTo(254, 303 + my, rightX, 306 + cornerLift + my);
-            fctx.quadraticCurveTo(rightX + 2, 315 + openPx + my, 254, 321 + openPx + my);
-            fctx.quadraticCurveTo(leftX - 2, 315 + openPx + my, leftX, 308 + cornerLift + my);
-            fctx.closePath();
-            const mg = fctx.createLinearGradient(0, 304 + my, 0, 322 + openPx + my);
-            mg.addColorStop(0, '#1e0707');
-            mg.addColorStop(0.5, '#421212');
-            mg.addColorStop(1, '#7a2b2b');
-            fctx.fillStyle = mg;
-            fctx.fill();
+        const projX = new Float32Array(nodes.length);
+        const projY = new Float32Array(nodes.length);
+        const projS = new Float32Array(nodes.length);
 
-            // Tabiiy yuqori tishlar (yumshoq soyali)
-            if (openPx > 2.2) {
-              const tw = Math.max(18, 26 + widePx * 0.35);
-              const th = Math.min(5.2, openPx * 0.36);
-              const tg = fctx.createLinearGradient(0, 306 + my, 0, 312 + th + my);
-              tg.addColorStop(0, 'rgba(220,210,204,0.85)');
-              tg.addColorStop(0.65, 'rgba(250,247,244,0.95)');
-              tg.addColorStop(1, 'rgba(228,220,216,0.9)');
-              fctx.fillStyle = tg;
-              fctx.beginPath();
-              fctx.ellipse(254, 309.8 + my, tw, th, 0, 0, Math.PI);
-              fctx.fill();
-            }
-            // Til (faqat og'iz kengroq ochilganda ko'rinadi)
-            if (openPx > 5.8) {
-              const tongueG = fctx.createRadialGradient(254, 318 + openPx * 0.6 + my, 2, 254, 318 + openPx * 0.6 + my, 18);
-              tongueG.addColorStop(0, 'rgba(205, 102, 100, 0.92)');
-              tongueG.addColorStop(1, 'rgba(130, 48, 50, 0.85)');
-              fctx.fillStyle = tongueG;
-              fctx.beginPath();
-              fctx.ellipse(254, 317 + openPx * 0.62 + my, 16, Math.min(5.8, openPx * 0.34), 0, Math.PI, Math.PI * 2);
-              fctx.fill();
-            }
-            // Og'iz ichi yuqori qismiga yumshoq soya
-            fctx.strokeStyle = 'rgba(20,5,5,0.45)';
-            fctx.lineWidth = 1.6;
-            fctx.stroke();
-            fctx.restore();
+        for (let i = 0; i < nodes.length; i++) {
+          const p = nodes[i];
+          let py = p.y + curShiftY;
+          let pz = p.z;
+          let px = p.x;
+
+          if (p.lowerLip && mouthOpen > 0.02) {
+            py += mouthOpen * 22;
+            pz += mouthOpen * 6;
+          } else if (p.isMouth && mouthOpen > 0.02) {
+            py -= mouthOpen * 4.5;
+            px *= 1 + mouthWidth * 0.06;
+          }
+          if (isLaugh && p.isMouth) {
+            py -= Math.abs(Math.sin(t * 10)) * 5;
+          }
+          if (avatarMode === 'speaking' || isLaugh) {
+            pz += Math.sin(t * 5.2 + p.phase) * 2.2 * (0.4 + mouthOpen);
           }
 
-          // Iyak va pastki labni silliq elastik pastga surish (seamsiz)
-          drawSoftPatch(
-            190, 312, 128, 70,
-            190 - widePx * 0.25, 312 + openPx * 0.96 + my,
-            128 + widePx * 0.5, 70 - openPx * 0.12,
-            0.98
-          );
+          const x1 = px * cosY - pz * sinY;
+          const z1 = px * sinY + pz * cosY;
+          const y2 = py * cosX - z1 * sinX;
+          const z2 = py * sinX + z1 * cosX;
+
+          const s = fov / (fov - z2);
+          projX[i] = CX + x1 * s + glitchX;
+          projY[i] = CY + y2 * s;
+          projS[i] = s;
         }
 
-        // 4. Tabiiy ko'z nurlari (micro saccade) va qovoq yumilishi
-        if (avatarMode === 'speaking' || avatarMode === 'idle') {
-          const drawEyeGlow = (cx, cy) => {
-            const px = cx + gazeX * 2.2;
-            const py = cy + gazeY * 1.4 + my;
-            fctx.save();
-            fctx.fillStyle = 'rgba(255,255,255,0.34)';
-            fctx.beginPath();
-            fctx.arc(px - 2.5, py - 2.5, 2.1, 0, Math.PI * 2);
-            fctx.fill();
-            fctx.restore();
-          };
-          drawEyeGlow(196, 232);
-          drawEyeGlow(310, 228);
+        // 1. Neyro-tarmoq bog'lanish chiziqlari
+        fctx.lineWidth = 0.52;
+        fctx.strokeStyle = `rgba(${rr}, ${gg}, ${bb}, ${isLaugh ? 0.34 : isErr ? 0.34 : moodMix > 0.1 ? 0.24 : 0.12})`;
+        fctx.beginPath();
+        for (let i = 0; i < edges.length; i++) {
+          const [a, b] = edges[i];
+          fctx.moveTo(projX[a], projY[a]);
+          fctx.lineTo(projX[b], projY[b]);
+        }
+        fctx.stroke();
+
+        // 2. Chiziqlar bo'ylab yuguradigan yorug' impulslar (neural signals)
+        fctx.fillStyle = `rgba(255, 255, 255, ${isLaugh ? 0.92 : 0.78})`;
+        for (let i = 0; i < sparks.length; i++) {
+          const sp = sparks[i];
+          sp.t = (sp.t + sp.speed * 0.016) % 1;
+          const [a, b] = edges[sp.edgeIdx];
+          const sx = projX[a] + (projX[b] - projX[a]) * sp.t;
+          const sy = projY[a] + (projY[b] - projY[a]) * sp.t;
+          fctx.beginPath();
+          fctx.arc(sx, sy, isLaugh ? 2.1 : 1.5, 0, Math.PI * 2);
+          fctx.fill();
         }
 
-        if (smileVal > 0.15) {
-          const drawLowerSquint = (cx, cy, rx) => {
-            fctx.save();
-            fctx.beginPath();
-            fctx.ellipse(cx, cy + 12 - smileVal * 5.2 + my, rx, 9 * smileVal, 0, 0, Math.PI * 2);
-            fctx.fillStyle = 'rgba(204, 142, 116, 0.88)';
-            fctx.fill();
-            fctx.restore();
-          };
-          drawLowerSquint(196, 236, 25);
-          drawLowerSquint(310, 232, 26);
+        // 3. Juda mayda minglab yuz nuqtalari (Ultra-fine micro-dot cloud)
+        for (let i = 0; i < nodes.length; i++) {
+          const p = nodes[i];
+          if (blink && p.isEye) continue;
+          const sx = projX[i], sy = projY[i], s = projS[i];
+          let rad = p.size * s;
+          let alpha = Math.min(0.98, p.bright * (0.55 + s * 0.38));
+          if (p.isEye) {
+            alpha = 1;
+            rad *= 1.25;
+          }
+          if (p.isMouth && mouthOpen > 0.14) {
+            alpha = Math.min(1, alpha + 0.25);
+          }
+          if (scanY > -500 && Math.abs(p.y - scanY) < 16) {
+            alpha = 1;
+            rad *= 1.45;
+          }
+          const dr = Math.round(p.r + (curR - p.r) * moodMix);
+          const dg = Math.round(p.g + (curG - p.g) * moodMix);
+          const db = Math.round(p.b + (curB - p.b) * moodMix);
+          // Ultra-fast nano-dot render (telefon uchun 60 FPS silliq)
+          const d = rad * 2.0;
+          fctx.fillStyle = `rgba(${dr}, ${dg}, ${db}, ${alpha.toFixed(2)})`;
+          fctx.fillRect(sx - rad, sy - rad, d, d);
+
+          if (p.isEye && i % 5 === 0) {
+            fctx.fillStyle = `rgba(255, 255, 255, ${(alpha * 0.42).toFixed(2)})`;
+            fctx.fillRect(sx - 0.5, sy - 0.5, 1.1, 1.1);
+          }
         }
 
-        if (blinkVal > 0.03) {
-          const drawLid = (cx, cy, rx, ry) => {
-            fctx.save();
-            fctx.beginPath();
-            fctx.ellipse(cx, cy + my, rx, ry, 0, 0, Math.PI * 2);
-            fctx.clip();
-            const h = ry * 2 * blinkVal;
-            const lidGrad = fctx.createLinearGradient(0, cy - ry + my, 0, cy - ry + h + my);
-            lidGrad.addColorStop(0, '#c6866a');
-            lidGrad.addColorStop(0.82, '#b67358');
-            lidGrad.addColorStop(1, '#2b1610');
-            fctx.fillStyle = lidGrad;
-            fctx.fillRect(cx - rx - 2, cy - ry - 2 + my, rx * 2 + 4, h + 2);
-            fctx.restore();
-          };
-          drawLid(196, 232, 27, 15);
-          drawLid(310, 228, 28, 15);
+        // 4. Atrofdagi mayda suzuvchi neyro-zarrachalar
+        for (let i = 0; i < dust.length; i++) {
+          const d = dust[i];
+          const a = d.ang + t * d.speed;
+          const x = CX + Math.cos(a) * d.rad;
+          const y = CY + Math.sin(a) * d.rad * 0.94;
+          const al = 0.18 + Math.abs(Math.sin(t * 1.6 + d.phase)) * 0.35;
+          fctx.fillStyle = `rgba(${rr}, ${gg}, ${bb}, ${al.toFixed(2)})`;
+          fctx.beginPath();
+          fctx.arc(x, y, d.size, 0, Math.PI * 2);
+          fctx.fill();
         }
       }
 
       function animate(now) {
         requestAnimationFrame(animate);
         const t = now * 0.001;
-        const isLaughing = now < laughUntilMs;
+        const isSpeaking = avatarMode === 'speaking';
+        const isListening = avatarMode === 'listening';
+        const isLaughing = now < laughUntilMs || avatarMood === 'laugh';
 
-        // Tabiiy ko'z pirpirash
-        if (now > nextBlinkAt) {
-          const elapsed = now - nextBlinkAt;
-          if (elapsed < 155) {
-            blinkVal = Math.sin((elapsed / 155) * Math.PI);
-          } else {
-            blinkVal = 0;
-            nextBlinkAt = now + 2200 + Math.random() * 2600;
-          }
-        }
-        // Micro ko'z qarashi (saccade)
-        if (now > nextGazeAt) {
-          gazeX = (Math.random() - 0.5) * 1.8;
-          gazeY = (Math.random() - 0.5) * 1.2;
-          nextGazeAt = now + 1300 + Math.random() * 2200;
-        }
-
-        let targetMouth = 0;
-        let targetWidth = 0;
-        let targetBrow = 0;
-        let targetBrowAsym = Math.sin(t * 1.3) * 0.4;
-        let targetSmile = 0.06;
-        let targetRotY = Math.sin(t * 0.65) * 2.8;
-        let targetRotX = Math.sin(t * 0.95) * 1.6;
-        let targetRotZ = Math.sin(t * 0.45) * 1.1;
-        let targetScale = 1.01 + Math.sin(t * 1.3) * 0.011;
-        let targetShiftY = Math.sin(t * 1.3) * 2.0;
+        let targetMouth = 0, targetWidth = 0, targetBrow = 0, targetSmile = 0.06;
+        let targetRotY = Math.sin(t * 0.8) * 1.4;
+        let targetRotX = Math.cos(t * 0.6) * 0.8;
+        let targetRotZ = Math.sin(t * 0.45) * 0.45;
+        let targetScale = 1 + Math.sin(t * 1.15) * 0.006;
+        let targetShiftY = Math.sin(t * 1.15) * 1.8;
 
         if (isLaughing) {
-          const chuckle = Math.abs(Math.sin(t * 15.0));
-          targetMouth = 0.38 + chuckle * 0.54;
-          targetWidth = 0.78;
-          targetSmile = 0.96;
-          targetBrow = 0.72 + chuckle * 0.24;
-          targetRotY = Math.sin(t * 3.3) * 9.5;
-          targetRotX = -4.2 + chuckle * 3.8;
-          targetRotZ = Math.cos(t * 2.8) * 5.0;
-          targetScale = 1.05 + chuckle * 0.025;
-        } else if (avatarMode === 'speaking') {
-          const vis = sampleLiveVoice(now);
-          const boundaryBoost = (now - lastBoundaryTime < 180) ? 0.22 : 0;
-          if (vis.fromAudio) {
-            targetMouth = Math.min(1, vis.open * 1.08);
-            targetWidth = vis.width;
+          const bounce = Math.abs(Math.sin(t * 10.5));
+          targetMouth = 0.48 + bounce * 0.52;
+          targetWidth = 0.8;
+          targetSmile = 1.0;
+          targetBrow = 0.38;
+          targetRotY = Math.sin(t * 4.5) * 4.2;
+          targetRotX = -1.6 + bounce * 3.0;
+          targetShiftY = -bounce * 4.5;
+          targetScale = 1.02 + bounce * 0.018;
+        } else if (isSpeaking) {
+          if (liveAmp > 0.04) {
+            targetMouth = Math.min(1, liveAmp * 1.38);
+            targetWidth = liveFormantWidth;
+            targetBrow = Math.min(0.45, liveAmp * 0.5);
           } else {
-            const rhythm = 0.58 + 0.42 * Math.sin(t * 14.5);
-            targetMouth = Math.min(1, vis.open * rhythm + boundaryBoost);
-            targetWidth = vis.width;
+            const p = (now - speechStartMs) * 0.001;
+            const syll = Math.max(0, Math.sin(p * 11.2) * 0.6 + Math.sin(p * 5.8 + 0.7) * 0.4);
+            targetMouth = syll > 0.14 ? Math.min(0.88, syll * 0.92) : 0;
+            targetWidth = Math.sin(p * 3.6) * 0.5;
+            targetBrow = Math.max(0, Math.sin(p * 2.8)) * 0.28;
           }
-          targetBrow = 0.22 + targetMouth * 0.55 + Math.max(0, Math.sin(t * 3.1)) * 0.25;
-          targetBrowAsym = Math.sin(t * 2.2) * 0.65;
-          targetSmile = 0.24 + Math.max(0, Math.sin(t * 1.4)) * 0.18;
-          targetRotY = Math.sin(t * 1.9) * 10.5 + liveJawTilt * 3.5;
-          targetRotX = Math.sin(t * 2.7) * 4.8 + targetMouth * 2.0;
-          targetRotZ = Math.cos(t * 1.7) * 3.2;
-          targetScale = 1.04 + targetMouth * 0.02;
-          targetShiftY = Math.sin(t * 2.6) * 2.5 - targetMouth * 2.0;
-        } else if (avatarMode === 'listening') {
-          targetBrow = 0.52;
-          targetSmile = 0.16;
-          targetRotY = Math.sin(t * 1.1) * 4.5;
-          targetRotX = -3.8;
-          targetRotZ = 3.2;
-          targetScale = 1.03;
+          targetRotY = Math.sin(t * 1.8) * 3.2;
+          targetRotX = Math.cos(t * 1.3) * 1.9;
+        } else if (isListening) {
+          targetScale = 1.02;
+          targetBrow = 0.22;
         }
 
         mouthOpen += (targetMouth - mouthOpen) * 0.48;
+        window.bilolMouthOpen = mouthOpen;
         mouthWidth += (targetWidth - mouthWidth) * 0.36;
         browRaise += (targetBrow - browRaise) * 0.2;
-        browAsym += (targetBrowAsym - browAsym) * 0.12;
         smileVal += (targetSmile - smileVal) * 0.16;
         curRotY += (targetRotY - curRotY) * 0.12;
         curRotX += (targetRotX - curRotX) * 0.12;
@@ -743,7 +871,7 @@
         if (sheen) {
           const lx = 50 + curRotY * 1.8;
           const ly = 34 - curRotX * 1.8;
-          sheen.style.background = `radial-gradient(circle at ${lx.toFixed(1)}% ${ly.toFixed(1)}%, rgba(255,255,255,0.22), rgba(15,23,42,0.12) 78%)`;
+          sheen.style.background = `radial-gradient(circle at ${lx.toFixed(1)}% ${ly.toFixed(1)}%, rgba(255,255,255,0.08), transparent 72%)`;
         }
       }
       requestAnimationFrame(animate);
@@ -886,9 +1014,21 @@
         const col = document.createElement('div');
         col.className = 'flex flex-col gap-2 max-w-2xl min-w-0';
         const bubble = document.createElement('div');
-        bubble.className = 'bg-slate-100 rounded-2xl rounded-tl-none px-4 py-2.5 text-sm text-slate-800 whitespace-pre-wrap';
-        bubble.textContent = text;
+        bubble.className = 'bg-slate-100 rounded-2xl rounded-tl-none px-4 py-2.5 text-sm text-slate-800 bilol-md';
+        if (typeof window.bilolSetHtml === 'function' && typeof window.bilolMd === 'function') {
+          window.bilolSetHtml(bubble, window.bilolMd(String(text || '')));
+        } else {
+          bubble.classList.add('whitespace-pre-wrap');
+          bubble.textContent = text;
+        }
         col.appendChild(bubble);
+        if (typeof opts.ttftMs === 'number' && opts.ttftMs > 0) {
+          const badge = document.createElement('div');
+          badge.className = 'bilol-ttft';
+          const sec = (opts.ttftMs / 1000).toFixed(2);
+          badge.textContent = `⚡ ${opts.ttftMs < 1000 ? opts.ttftMs + ' ms' : sec + ' s'} · javob vaqti`;
+          col.appendChild(badge);
+        }
 
         if (Array.isArray(opts.photos) && opts.photos.length) {
           const grid = document.createElement('div');
@@ -942,6 +1082,62 @@
       box.scrollTop = box.scrollHeight;
     }
 
+    // --- Yengil va xavfsiz Markdown renderer (overlay.html dan moslashtirilgan) ---
+    function bilolEscHtml(s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+    window.bilolSetHtml = function(el, htmlStr) {
+      while (el.firstChild) el.removeChild(el.firstChild);
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      el.appendChild(range.createContextualFragment(htmlStr));
+    };
+    window.bilolMd = function(src) {
+      if (!src) return '';
+      const blocks = [], inlines = [];
+      src = String(src).replace(/```(\w*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+        blocks.push({ lang, code });
+        return '\u0000CB' + (blocks.length - 1) + '\u0000';
+      });
+      src = src.replace(/`([^`\n]+)`/g, (_, c) => {
+        inlines.push(c);
+        return '\u0000IC' + (inlines.length - 1) + '\u0000';
+      });
+      src = bilolEscHtml(src);
+      src = src.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>')
+               .replace(/^##\s+(.+)$/gm, '<h2>$1</h2>')
+               .replace(/^#\s+(.+)$/gm, '<h1>$1</h1>');
+      src = src.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+               .replace(/__([^_\n]+)__/g, '<strong>$1</strong>')
+               .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+               .replace(/(^|[^_\w])_([^_\n]+)_(?!_)/g, '$1<em>$2</em>')
+               .replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+      src = src.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+      src = src.replace(/(?:^[-*]\s+.+(?:\n|$))+/gm, block => {
+        const items = block.trim().split('\n').map(l => '<li>' + l.replace(/^[-*]\s+/, '') + '</li>').join('');
+        return '<ul>' + items + '</ul>';
+      });
+      src = src.replace(/(?:^\d+\.\s+.+(?:\n|$))+/gm, block => {
+        const items = block.trim().split('\n').map(l => '<li>' + l.replace(/^\d+\.\s+/, '') + '</li>').join('');
+        return '<ol>' + items + '</ol>';
+      });
+      src = src.split(/\n{2,}/).map(chunk => {
+        const t = chunk.trim();
+        if (!t) return '';
+        if (/^<(h\d|ul|ol|pre|blockquote)/.test(t)) return t;
+        if (t.startsWith('\u0000CB')) return t;
+        return '<p>' + t.replace(/\n/g, '<br>') + '</p>';
+      }).join('');
+      src = src.replace(/\u0000IC(\d+)\u0000/g, (_, i) => '<code>' + bilolEscHtml(inlines[+i]) + '</code>');
+      src = src.replace(/\u0000CB(\d+)\u0000/g, (_, i) => {
+        const b = blocks[+i];
+        const cls = b.lang ? ' class="lang-' + bilolEscHtml(b.lang) + '"' : '';
+        return '<pre><code' + cls + '>' + bilolEscHtml(b.code) + '</code></pre>';
+      });
+      return src;
+    };
+
     function isWakeCheckPhrase(text) {
       const low = String(text || '').toLowerCase();
       return (low.includes('eshityapsan') || low.includes('eshityapsiz') || low.trim() === 'bilol' || low.trim() === 'bilol aka');
@@ -974,10 +1170,15 @@
       const box = document.getElementById('chatMessages');
       const loading = document.createElement('div');
       loading.className = 'flex gap-3 items-start';
-      const loadingText = attached ? `Fayl (${escapeHtml(attached.name)}) tahlil qilinmoqda va baza bilan solishtirilmoqda...` : "Bilol o'ylamoqda...";
-      loading.innerHTML = `<img src="${AVATAR_SRC}" alt="Bilol" class="bilol-avatar w-8 h-8 rounded-full object-cover object-top border border-indigo-200 shrink-0" /><div class="bg-slate-100 rounded-2xl px-4 py-2.5 text-sm text-slate-500">${loadingText}</div>`;
+      const abortCtrl = new AbortController();
+      const t0 = Date.now();
+      const loadingText = attached ? `Fayl (${escapeHtml(attached.name)}) tahlil qilinmoqda` : "Bilol o'ylamoqda";
+      loading.innerHTML = `<img src="${AVATAR_SRC}" alt="Bilol" class="bilol-avatar w-8 h-8 rounded-full object-cover object-top border border-indigo-200 shrink-0" /><div class="bg-slate-100 rounded-2xl px-4 py-2.5 text-sm text-slate-600 flex items-center flex-wrap gap-1"><span>${loadingText}</span><span class="bilol-thinking" aria-hidden="true"><span></span><span></span><span></span></span><button type="button" class="bilol-stop-btn" title="So'rovni to'xtatish">■ To'xtatish</button></div>`;
+      const stopBtn = loading.querySelector('.bilol-stop-btn');
+      if (stopBtn) stopBtn.addEventListener('click', () => abortCtrl.abort());
       box.appendChild(loading);
       box.scrollTop = box.scrollHeight;
+      if (typeof window.bilolSetOrbState === 'function') window.bilolSetOrbState('think');
 
       try {
         const payload = { text, voice_id: cfg.voiceId || '', elevenlabs_key: cfg.elevenlabsKey || '' };
@@ -992,19 +1193,31 @@
             'Authorization': 'Bearer ' + cfg.secret,
             ...(ownerPin ? { 'X-Owner-Pin': ownerPin } : {})
           },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          signal: abortCtrl.signal
         });
+        const ttftMs = Date.now() - t0;
         loading.remove();
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         const reply = data.reply || 'Javob olinmadi.';
         appendChat('assistant', reply, {
           photos: Array.isArray(data.photos) ? data.photos : [],
-          files: Array.isArray(data.files) ? data.files : []
+          files: Array.isArray(data.files) ? data.files : [],
+          ttftMs
         });
+        const mood = typeof window.bilolDetectMood === 'function' ? window.bilolDetectMood(reply) : 'correct';
+        if (mood === 'laugh') laughUntilMs = performance.now() + 2800;
+        setAvatarState(mood === 'error' ? 'error' : 'speaking', reply, mood);
         speakText(reply, data.audio_b64 || '');
       } catch (err) {
         loading.remove();
+        if (err && err.name === 'AbortError') {
+          if (typeof window.bilolSetOrbState === 'function') window.bilolSetOrbState('idle');
+          appendChat('assistant', "So'rov to'xtatildi.");
+          return;
+        }
+        setAvatarState('error', "Serverga ulanib bo'lmadi.", 'error');
         const errMsg = "Serverga ulanib bo'lmadi (" + err.message + "). Render serveri uxlayotgan bo'lsa 20 soniya kutib qayta urinib ko'ring.";
         appendChat('assistant', errMsg);
         speakText("Serverga ulanib bo'lmadi, aka.");
@@ -1045,7 +1258,7 @@
         return;
       }
       wakeEnabled = !wakeEnabled;
-      document.getElementById('wakeToggleLabel').textContent = wakeEnabled ? 'Doimiy tinglash: Yoqiq' : "Doimiy tinglash: O'chiq";
+      const wLbl = document.getElementById('wakeToggleLabel'); if (wLbl) wLbl.textContent = wakeEnabled ? 'Doimiy tinglash: Yoqiq' : "Doimiy tinglash: O'chiq";
 
       if (!wakeEnabled) {
         try { wakeRec && wakeRec.stop(); } catch (_) {}
@@ -1204,7 +1417,7 @@
 
     document.getElementById('micBtn').addEventListener('click', startSingleVoiceCapture);
     document.getElementById('stageMicBtn').addEventListener('click', startSingleVoiceCapture);
-    document.getElementById('wakeToggleBtn').addEventListener('click', toggleWakeListening);
+    const wBtn = document.getElementById('wakeToggleBtn'); if (wBtn) wBtn.addEventListener('click', toggleWakeListening);
     document.getElementById('testHearBtn').addEventListener('click', () => askBilol('Bilol, meni eshityapsanmi?'));
     document.getElementById('laughBtn').addEventListener('click', () => triggerLaugh(2600));
     function playIntroVoice() {
@@ -1455,11 +1668,90 @@
     font-size: 14px;
   }
   .bilol-cmd-item:hover { background: #1e293b; }
+  /* BILOL_OVERLAY_UX: overlay.html dan olingan yengil chat UX */
+  .bilol-thinking {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+    vertical-align: middle;
+    margin-left: 6px;
+  }
+  .bilol-thinking span {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #6366f1;
+    animation: bilol-think-bounce 1.2s ease-in-out infinite;
+  }
+  .bilol-thinking span:nth-child(2) { animation-delay: 0.15s; }
+  .bilol-thinking span:nth-child(3) { animation-delay: 0.30s; }
+  @keyframes bilol-think-bounce {
+    0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }
+    30% { transform: translateY(-4px); opacity: 1; }
+  }
+  .bilol-stop-btn {
+    margin-left: 8px;
+    padding: 3px 9px;
+    border-radius: 8px;
+    border: 1px solid #fca5a5;
+    background: #fef2f2;
+    color: #b91c1c;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    vertical-align: middle;
+  }
+  .bilol-stop-btn:hover { background: #fee2e2; }
+  .bilol-md { white-space: normal; line-height: 1.55; word-break: break-word; }
+  .bilol-md > p { margin: 0 0 6px; white-space: pre-wrap; }
+  .bilol-md > p:last-child { margin-bottom: 0; }
+  .bilol-md h1, .bilol-md h2, .bilol-md h3 { font-weight: 700; margin: 6px 0 3px; color: #0f172a; }
+  .bilol-md h1 { font-size: 15px; }
+  .bilol-md h2 { font-size: 14px; }
+  .bilol-md h3 { font-size: 13.5px; }
+  .bilol-md ul, .bilol-md ol { margin: 3px 0 6px 18px; padding: 0; }
+  .bilol-md ul { list-style: disc; }
+  .bilol-md ol { list-style: decimal; }
+  .bilol-md li { margin: 1px 0; }
+  .bilol-md a { color: #2563eb; text-decoration: underline; }
+  .bilol-md code {
+    background: #e2e8f0;
+    color: #0f172a;
+    padding: 1px 5px;
+    border-radius: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+  }
+  .bilol-md pre {
+    background: #0f172a;
+    color: #f1f5f9;
+    padding: 9px 11px;
+    border-radius: 10px;
+    margin: 5px 0;
+    overflow-x: auto;
+  }
+  .bilol-md pre code {
+    background: transparent;
+    color: inherit;
+    padding: 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    white-space: pre;
+  }
+  .bilol-md strong { font-weight: 700; color: #0f172a; }
+  .bilol-md em { font-style: italic; }
+  .bilol-md del { opacity: 0.6; text-decoration: line-through; }
+  .bilol-ttft {
+    margin-top: 4px;
+    font-size: 10px;
+    color: #64748b;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
   #bilolOrbCanvas {
     width: 100%;
-    height: 220px;
+    height: 300px;
     border-radius: 14px;
-    background: radial-gradient(circle at center, #1e1b4b 0%, #020617 80%);
+    background: radial-gradient(circle at 50% 45%, #172047 0%, #030712 82%);
     display: block;
   }
 </style>
@@ -1489,7 +1781,7 @@
 <div class="bilol-modal-bg" id="bilolOrbModal">
   <div class="bilol-modal">
     <h3><span>◉ Bilol Neural Orb</span><button class="bilol-btn sec" id="bilolCloseOrbBtn">✕</button></h3>
-    <canvas id="bilolOrbCanvas" width="400" height="220"></canvas>
+    <canvas id="bilolOrbCanvas" width="420" height="300"></canvas>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;">
       <button class="bilol-btn sec" data-orb="idle">Tinish</button>
       <button class="bilol-btn sec" data-orb="listen">Eshitish</button>
@@ -1672,7 +1964,7 @@
     }
   });
 
-  // 5) Neural Orb (100% lightweight Canvas2D particle sphere)
+  // 5) Neural Orb -> 3D Hologram Particle Human Face (AVATAR_SRC dan real 3D yuz)
   const orbModal = document.getElementById("bilolOrbModal");
   const orbCanvas = document.getElementById("bilolOrbCanvas");
   const orbLabel = document.getElementById("bilolOrbStateLabel");
@@ -1685,33 +1977,214 @@
     speak: [52, 211, 153],
     error: [248, 113, 113]
   };
-  const ORB_SPEED = { idle: 0.6, listen: 1.5, think: 2.8, speak: 2.1, error: 4.0 };
-  const pts = Array.from({ length: 140 }, (_, i) => ({
-    a: (i / 140) * Math.PI * 2,
-    r: 30 + (i % 7) * 9,
-    z: Math.random() * Math.PI * 2
+  const ORB_SPEED = { idle: 0.7, listen: 1.4, think: 2.3, speak: 2.0, error: 3.8 };
+  const ORB_LABELS = {
+    idle: "Tinish (kutish)",
+    listen: "Eshitish (tinglayapti)",
+    think: "O'ylash (tahlil)",
+    speak: "Gapirish (jonli ovoz)",
+    error: "Xato (aloqa/uzilish)"
+  };
+
+  let facePts = [];
+  function buildProceduralFace() {
+    const out = [];
+    for (let i = 0; i < 420; i++) {
+      const u = ((i % 21) / 20) * 2 - 1;
+      const v = (Math.floor(i / 21) / 19) * 2 - 1;
+      if (u * u * 1.15 + v * v * 0.85 > 0.92) continue;
+      let z = Math.sqrt(Math.max(0, 1 - u * u * 0.95 - v * v * 0.78)) * 58;
+      if (Math.abs(u) < 0.14 && v > -0.25 && v < 0.25) z += 16 * (1 - Math.abs(u) / 0.14);
+      const isMouth = Math.abs(u) < 0.28 && v > 0.28 && v < 0.52;
+      out.push({ x: u * 68, y: v * 86, z, lum: 0.65, isMouth, lowerLip: isMouth && v > 0.39, phase: Math.random() * Math.PI * 2 });
+    }
+    return out;
+  }
+
+  function buildAvatarFacePoints() {
+    try {
+      if (typeof AVATAR_SRC === "undefined" || !AVATAR_SRC) {
+        facePts = buildProceduralFace();
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const gw = 46, gh = 48;
+          const off = document.createElement("canvas");
+          off.width = gw;
+          off.height = gh;
+          const octx = off.getContext("2d");
+          // Yuz qismini markazlashtirib kesib olamiz
+          const sw = img.naturalWidth, sh = img.naturalHeight;
+          const cropX = sw * 0.12, cropY = sh * 0.06, cropW = sw * 0.76, cropH = sh * 0.86;
+          octx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, gw, gh);
+          const data = octx.getImageData(0, 0, gw, gh).data;
+          const out = [];
+          for (let y = 0; y < gh; y++) {
+            for (let x = 0; x < gw; x++) {
+              const idx = (y * gw + x) * 4;
+              const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+              const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+              const nx = (x / (gw - 1)) * 2 - 1;
+              const ny = (y / (gh - 1)) * 2 - 1;
+              // Fonni kesib tashlash (ovalsimon yuz + bosh silueti)
+              const dist2 = nx * nx * 1.18 + (ny + 0.04) * (ny + 0.04) * 0.92;
+              if (dist2 > 0.96) continue;
+              // Qirra / kontrastni kuchaytirish (ko'z, qosh, burun, lab aniq ko'rinsin)
+              let contrast = 0;
+              if (x > 0 && x < gw - 1 && y > 0 && y < gh - 1) {
+                const idxR = (y * gw + (x + 1)) * 4;
+                const idxD = ((y + 1) * gw + x) * 4;
+                const lumR = (0.299 * data[idxR] + 0.587 * data[idxR + 1] + 0.114 * data[idxR + 2]) / 255;
+                const lumD = (0.299 * data[idxD] + 0.587 * data[idxD + 1] + 0.114 * data[idxD + 2]) / 255;
+                contrast = Math.abs(lum - lumR) + Math.abs(lum - lumD);
+              }
+              const score = lum * 0.72 + contrast * 2.1;
+              if (score < 0.24 && dist2 > 0.55) continue;
+              // 3D yuz chuqurligi (ellipsoid + burun + ko'z chuqurligi + lab)
+              let z = Math.sqrt(Math.max(0, 1 - Math.min(1, dist2))) * 64;
+              if (Math.abs(nx) < 0.14 && ny > -0.18 && ny < 0.22) z += 18 * (1 - Math.abs(nx) / 0.14);
+              const inEyeL = Math.hypot(nx + 0.30, ny + 0.10) < 0.16;
+              const inEyeR = Math.hypot(nx - 0.30, ny + 0.10) < 0.16;
+              if (inEyeL || inEyeR) z -= 7;
+              const isMouth = Math.abs(nx) < 0.29 && ny > 0.24 && ny < 0.48;
+              const lowerLip = isMouth && ny > 0.34;
+              out.push({
+                x: nx * 76,
+                y: ny * 98,
+                z: z - 16,
+                lum: Math.min(1, 0.25 + score * 0.95),
+                isMouth,
+                lowerLip,
+                isEye: inEyeL || inEyeR,
+                phase: Math.random() * Math.PI * 2
+              });
+            }
+          }
+          facePts = out.length > 100 ? out : buildProceduralFace();
+        } catch (_) {
+          facePts = buildProceduralFace();
+        }
+      };
+      img.onerror = () => { facePts = buildProceduralFace(); };
+      img.src = AVATAR_SRC;
+    } catch (_) {
+      facePts = buildProceduralFace();
+    }
+  }
+  facePts = buildProceduralFace();
+  buildAvatarFacePoints();
+
+  const auraPts = Array.from({ length: 48 }, (_, i) => ({
+    a: (i / 48) * Math.PI * 2,
+    r: 102 + (i % 4) * 10,
+    s: 0.4 + Math.random() * 0.9
   }));
+
   function setOrbState(s) {
     orbState = ORB_COLORS[s] ? s : "idle";
-    if (orbLabel) orbLabel.textContent = "Holat: " + orbState;
+    if (orbLabel) orbLabel.textContent = "Holat: " + (ORB_LABELS[orbState] || orbState);
   }
   window.bilolSetOrbState = setOrbState;
+
   let tOrb = 0;
   function drawOrb() {
     if (orbModal.classList.contains("open") && orbCtx) {
+      const w = orbCanvas.width, h = orbCanvas.height;
+      const cx = w / 2, cy = h / 2 + 4;
       tOrb += 0.016 * (ORB_SPEED[orbState] || 1);
-      orbCtx.clearRect(0, 0, orbCanvas.width, orbCanvas.height);
-      const cx = orbCanvas.width / 2, cy = orbCanvas.height / 2;
+      orbCtx.clearRect(0, 0, w, h);
+
       const [cr, cg, cb] = ORB_COLORS[orbState] || ORB_COLORS.idle;
-      for (const p of pts) {
-        const ang = p.a + tOrb * (0.4 + (p.r % 5) * 0.12);
-        const rad = p.r + Math.sin(tOrb * 2.5 + p.z) * (orbState === "speak" ? 12 : orbState === "listen" ? 8 : 3);
-        const x = cx + Math.cos(ang) * rad;
-        const y = cy + Math.sin(ang * 1.1) * rad * 0.65;
-        const size = 1.6 + Math.abs(Math.sin(tOrb + p.z)) * 2.2;
-        orbCtx.fillStyle = `rgba(${cr},${cg},${cb},${0.45 + Math.abs(Math.sin(ang)) * 0.5})`;
+      // Tashqi yumshoq nur (halo)
+      const grad = orbCtx.createRadialGradient(cx, cy, 18, cx, cy, 145);
+      grad.addColorStop(0, `rgba(${cr},${cg},${cb},${orbState === "speak" ? 0.28 : 0.16})`);
+      grad.addColorStop(1, "rgba(2,6,23,0)");
+      orbCtx.fillStyle = grad;
+      orbCtx.fillRect(0, 0, w, h);
+
+      // Eshitish / Gapirish uchun to'lqin halqasi
+      if (orbState === "listen" || orbState === "speak") {
+        const wave = ((tOrb * 0.8) % 1);
+        orbCtx.strokeStyle = `rgba(${cr},${cg},${cb},${(1 - wave) * 0.5})`;
+        orbCtx.lineWidth = 1.6;
         orbCtx.beginPath();
-        orbCtx.arc(x, y, size, 0, Math.PI * 2);
+        orbCtx.arc(cx, cy, 86 + wave * 42, 0, Math.PI * 2);
+        orbCtx.stroke();
+      }
+
+      // 3D bosh burilish burchaklari
+      const rotY = Math.sin(tOrb * 0.55) * (orbState === "listen" ? 0.24 : 0.18);
+      const rotX = Math.cos(tOrb * 0.42) * 0.07;
+      const cosY = Math.cos(rotY), sinY = Math.sin(rotY);
+      const cosX = Math.cos(rotX), sinX = Math.sin(rotX);
+
+      // Gapirish paytida real ovoz yoki silliq demo og'iz ochilishi
+      const liveMouth = typeof window.bilolMouthOpen === "number" ? window.bilolMouthOpen : 0;
+      const speakAmt = orbState === "speak" ? Math.max(liveMouth, 0.28 + Math.abs(Math.sin(tOrb * 4.5)) * 0.72) : liveMouth * 0.8;
+      const glitchX = orbState === "error" ? (Math.sin(tOrb * 27) > 0.72 ? (Math.random() - 0.5) * 14 : 0) : 0;
+      const scanY = orbState === "think" ? Math.sin(tOrb * 1.4) * 100 : -999;
+      const fov = 320;
+
+      for (let i = 0; i < facePts.length; i++) {
+        const p = facePts[i];
+        let py = p.y;
+        let pz = p.z;
+        if (p.lowerLip && speakAmt > 0.02) {
+          py += speakAmt * 14;
+          pz += speakAmt * 4;
+        } else if (p.isMouth && speakAmt > 0.02) {
+          py -= speakAmt * 3;
+        }
+        // Nafas olish
+        py += Math.sin(tOrb * 1.1) * 2.5;
+        if (orbState === "speak") pz += Math.sin(tOrb * 4 + p.phase) * 1.4 * speakAmt;
+
+        // 3D rotation
+        const x1 = p.x * cosY - pz * sinY;
+        const z1 = p.x * sinY + pz * cosY;
+        const y2 = py * cosX - z1 * sinX;
+        const z2 = py * sinX + z1 * cosX;
+
+        const scale = fov / (fov - z2);
+        const sx = cx + x1 * scale + glitchX;
+        const sy = cy + y2 * scale;
+
+        let alpha = Math.min(0.95, (0.28 + p.lum * 0.72) * (0.65 + scale * 0.35));
+        let radius = (p.isEye ? 1.9 : 1.15 + p.lum * 0.95) * scale;
+        if (orbState === "think" && Math.abs(p.y - scanY) < 12) {
+          alpha = 1;
+          radius *= 1.45;
+        }
+        if (p.isMouth && speakAmt > 0.15) {
+          alpha = Math.min(1, alpha + 0.25);
+        }
+        orbCtx.fillStyle = `rgba(${cr},${cg},${cb},${alpha.toFixed(2)})`;
+        orbCtx.beginPath();
+        orbCtx.arc(sx, sy, radius, 0, Math.PI * 2);
+        orbCtx.fill();
+      }
+
+      // O'ylash paytida scan chizig'i
+      if (orbState === "think") {
+        const ly = cy + scanY;
+        orbCtx.strokeStyle = `rgba(${cr},${cg},${cb},0.55)`;
+        orbCtx.lineWidth = 1.5;
+        orbCtx.beginPath();
+        orbCtx.moveTo(cx - 88, ly);
+        orbCtx.lineTo(cx + 88, ly);
+        orbCtx.stroke();
+      }
+
+      // Yengil orbital zarrachalar
+      for (const a of auraPts) {
+        const ang = a.a + tOrb * 0.25 * a.s;
+        const ax = cx + Math.cos(ang) * a.r;
+        const ay = cy + Math.sin(ang * 1.05) * (a.r * 0.88);
+        orbCtx.fillStyle = `rgba(${cr},${cg},${cb},0.28)`;
+        orbCtx.beginPath();
+        orbCtx.arc(ax, ay, 1.3, 0, Math.PI * 2);
         orbCtx.fill();
       }
     }
