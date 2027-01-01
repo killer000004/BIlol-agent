@@ -1,3 +1,4 @@
+```html
 <!DOCTYPE html>
 <html lang="uz">
 <head>
@@ -1003,6 +1004,20 @@
     }
 
     function appendChat(role, text, opts = {}) {
+      // Android ilovada telefon buyruqlarini to'g'ridan-to'g'ri bajarish (chiroq, ovoz, skrinshot, ilovalar...)
+      if (!attached && window.BilolPhone && typeof window.BilolPhone.runCommand === 'function') {
+        try {
+          const localRes = JSON.parse(window.BilolPhone.runCommand(text) || '{}');
+          if (localRes && localRes.handled) {
+            const reply = localRes.reply || 'Bajarildi, aka!';
+            appendChat('assistant', reply);
+            setAvatarState('speaking', reply, 'correct');
+            speakText(reply, '');
+            return;
+          }
+        } catch (_e) {}
+      }
+
       const box = document.getElementById('chatMessages');
       const wrap = document.createElement('div');
       if (role === 'user') {
@@ -2238,3 +2253,4 @@
 </script>
 </body>
 </html>
+```
